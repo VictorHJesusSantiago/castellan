@@ -32,7 +32,13 @@ public record Frame(byte type, byte[] payload) {
      * malicious peer claiming a multi-gigabyte frame and forcing an equally large allocation
      * before any of it has even been validated. Comfortably above any real produce/fetch batch
      * this project's tests or intended scale ever construct. */
-    private static final int MAX_FRAME_LENGTH = 64 * 1024 * 1024;
+    private static final int MAX_FRAME_LENGTH = 16 * 1024 * 1024;
+
+    public Frame {
+        if (payload == null || payload.length + TYPE_FIELD_BYTES > MAX_FRAME_LENGTH) {
+            throw new ProtocolException("frame payload is null or exceeds the 16 MiB frame limit");
+        }
+    }
 
     /**
      * Blocks until a complete frame has been read, or returns {@link Optional#empty()} if the
@@ -42,6 +48,14 @@ public record Frame(byte type, byte[] payload) {
      * than silently returning a truncated frame or an empty one.
      */
     public static Optional<Frame> readFrom(ReadableByteChannel channel) throws IOException {
+        return readFrom(channel, MAX_FRAME_LENGTH);
+    }
+
+    /** Reads a frame under a listener-specific maximum, which should be below the global bound. */
+    public static Optional<Frame> readFrom(ReadableByteChannel channel, int maximumFrameLength) throws IOException {
+        if (maximumFrameLength < TYPE_FIELD_BYTES || maximumFrameLength > MAX_FRAME_LENGTH) {
+            throw new IllegalArgumentException("maximumFrameLength must be between 1 and 16 MiB");
+        }
         ByteBuffer header = ByteBuffer.allocate(LENGTH_FIELD_BYTES);
         if (!readFully(channel, header)) {
             if (header.position() == 0) {
@@ -51,7 +65,7 @@ public record Frame(byte type, byte[] payload) {
         }
         header.flip();
         int frameLength = header.getInt();
-        if (frameLength < TYPE_FIELD_BYTES || frameLength > MAX_FRAME_LENGTH) {
+        if (frameLength < TYPE_FIELD_BYTES || frameLength > maximumFrameLength) {
             throw new ProtocolException("corrupt frame: declared length " + frameLength + " out of bounds");
         }
         ByteBuffer body = ByteBuffer.allocate(frameLength);
@@ -69,6 +83,9 @@ public record Frame(byte type, byte[] payload) {
      * to write fewer bytes than requested even in blocking mode, so a single call is not enough. */
     public void writeTo(WritableByteChannel channel) throws IOException {
         int frameLength = TYPE_FIELD_BYTES + payload.length;
+        if (frameLength > MAX_FRAME_LENGTH) {
+            throw new ProtocolException("frame exceeds the 16 MiB frame limit");
+        }
         ByteBuffer out = ByteBuffer.allocate(LENGTH_FIELD_BYTES + frameLength);
         out.putInt(frameLength);
         out.put(type);

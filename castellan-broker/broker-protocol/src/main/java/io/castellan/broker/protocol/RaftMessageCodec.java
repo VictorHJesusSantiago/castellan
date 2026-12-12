@@ -86,7 +86,7 @@ public final class RaftMessageCodec {
     }
 
     private static List<LogEntry> readEntries(BufferReader r) {
-        int count = r.readInt();
+        int count = r.readCount("Raft entries", 1_000, 20);
         List<LogEntry> entries = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             entries.add(new LogEntry(r.readLong(), r.readLong(), r.readBytes()));

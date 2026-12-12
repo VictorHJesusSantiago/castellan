@@ -10,4 +10,11 @@ public record FetchRequest(
         long fromOffsetInclusive,
         int maxRecords
 ) implements ClientMessage {
+
+    public FetchRequest {
+        new TopicPartition(topic, partition);
+        if (fromOffsetInclusive < 0 || maxRecords < 0) {
+            throw new IllegalArgumentException("fetch offset and record count must not be negative");
+        }
+    }
 }
