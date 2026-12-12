@@ -31,6 +31,8 @@ import java.util.stream.Collectors;
  */
 final class TraceAssembler {
 
+    private static final int MAX_TREE_DEPTH = 128;
+
     private TraceAssembler() {
     }
 
@@ -43,19 +45,20 @@ final class TraceAssembler {
         List<SpanNode> roots = spans.stream()
                 .filter(s -> s.parentSpanId() == null || !spanIds.contains(s.parentSpanId()))
                 .sorted(Comparator.comparingLong(SpanData::startEpochMillis))
-                .map(root -> buildNode(root, childrenByParent, new HashSet<>()))
+                .map(root -> buildNode(root, childrenByParent, new HashSet<>(), 0))
                 .toList();
 
         return new TraceView(traceId, roots, spans.size());
     }
 
-    private static SpanNode buildNode(SpanData span, Map<String, List<SpanData>> childrenByParent, Set<String> visited) {
-        if (!visited.add(span.spanId())) {
+    private static SpanNode buildNode(SpanData span, Map<String, List<SpanData>> childrenByParent,
+                                      Set<String> visited, int depth) {
+        if (!visited.add(span.spanId()) || depth >= MAX_TREE_DEPTH) {
             return new SpanNode(span, List.of());
         }
         List<SpanNode> children = childrenByParent.getOrDefault(span.spanId(), List.of()).stream()
                 .sorted(Comparator.comparingLong(SpanData::startEpochMillis))
-                .map(child -> buildNode(child, childrenByParent, visited))
+                .map(child -> buildNode(child, childrenByParent, visited, depth + 1))
                 .toList();
         return new SpanNode(span, children);
     }

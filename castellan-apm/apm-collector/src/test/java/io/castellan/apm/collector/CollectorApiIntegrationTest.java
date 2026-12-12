@@ -37,7 +37,7 @@ class CollectorApiIntegrationTest {
     private final TestRestTemplate rest = new TestRestTemplate();
 
     private String url(String path) {
-        return "http://localhost:" + port + path;
+        return "http://127.0.0.1:" + port + path;
     }
 
     private static SpanData span(String traceId, String spanId, String parentSpanId, String name, SpanKind kind, long startMillis) {
@@ -173,7 +173,7 @@ class CollectorApiIntegrationTest {
     }
 
     @Test
-    void anErrorSpanRoundTripsItsStatusAndErrorDetails() {
+    void anErrorSpanRoundTripsItsStatusWithoutSensitiveErrorDetails() {
         String traceId = UUID.randomUUID().toString();
         SpanData failed = new SpanData(traceId, "s-err", null, "Risky.op", SpanKind.INTERNAL,
                 SpanStatus.ERROR, "java.lang.RuntimeException: boom", "java.lang.RuntimeException: boom\n\tat ...",
@@ -184,7 +184,8 @@ class CollectorApiIntegrationTest {
 
         SpanData roundTripped = view.roots().get(0).span();
         assertThat(roundTripped.status()).isEqualTo(SpanStatus.ERROR);
-        assertThat(roundTripped.errorMessage()).isEqualTo("java.lang.RuntimeException: boom");
+        assertThat(roundTripped.errorMessage()).isNull();
+        assertThat(roundTripped.errorStackTrace()).isNull();
         assertThat(roundTripped.attributes()).containsEntry("db.statement", "SELECT 1");
     }
 }

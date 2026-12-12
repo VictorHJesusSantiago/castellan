@@ -22,8 +22,8 @@ class SpanTest {
 
         assertThat(data.attributes()).containsEntry("db.statement", "SELECT 1");
         assertThat(data.status()).isEqualTo(SpanStatus.ERROR);
-        assertThat(data.errorMessage()).contains("boom");
-        assertThat(data.errorStackTrace()).contains("IllegalStateException");
+        assertThat(data.errorMessage()).isEqualTo("java.lang.IllegalStateException");
+        assertThat(data.errorStackTrace()).isNull();
     }
 
     @Test
