@@ -19,6 +19,8 @@ import java.nio.channels.SocketChannel;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 
@@ -44,9 +46,13 @@ import java.util.function.BiConsumer;
 final class RaftTransport implements Closeable {
 
     private static final Logger log = LoggerFactory.getLogger(RaftTransport.class);
+    private static final int MAX_ACTIVE_PEER_CONNECTIONS = 32;
+    private static final int MAX_RAFT_FRAME_LENGTH = 10 * 1024 * 1024;
 
     private final NodeAddress self;
     private final List<NodeAddress> peers;
+    private final Set<String> peerIds;
+    private final Semaphore connectionPermits = new Semaphore(MAX_ACTIVE_PEER_CONNECTIONS);
     private final Map<String, PeerConnection> outbound = new ConcurrentHashMap<>();
     private volatile BiConsumer<String, RaftMessage> inboundHandler = (from, msg) -> { };
     private volatile boolean running;
@@ -56,6 +62,7 @@ final class RaftTransport implements Closeable {
     RaftTransport(NodeAddress self, List<NodeAddress> peers) {
         this.self = self;
         this.peers = peers;
+        this.peerIds = peers.stream().map(NodeAddress::id).collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 
     void setInboundHandler(BiConsumer<String, RaftMessage> handler) {
@@ -94,21 +101,42 @@ final class RaftTransport implements Closeable {
                 }
                 return;
             }
-            Thread reader = new Thread(() -> readLoop(channel), "raft-reader-" + self.id());
-            reader.setDaemon(true);
-            reader.start();
+            if (!connectionPermits.tryAcquire()) {
+                closeQuietly(channel);
+                continue;
+            }
+            try {
+                Thread reader = new Thread(() -> {
+                    try {
+                        readLoop(channel);
+                    } finally {
+                        connectionPermits.release();
+                    }
+                }, "raft-reader-" + self.id());
+                reader.setDaemon(true);
+                reader.start();
+            } catch (RuntimeException e) {
+                connectionPermits.release();
+                closeQuietly(channel);
+                log.warn("{}: could not start Raft reader: {}", self.id(), e.toString());
+            }
         }
     }
 
     private void readLoop(SocketChannel channel) {
         try {
             while (running) {
-                Optional<Frame> frame = Frame.readFrom(channel);
+                Optional<Frame> frame = Frame.readFrom(channel, MAX_RAFT_FRAME_LENGTH);
                 if (frame.isEmpty()) {
                     return;
                 }
                 RaftMessage message = RaftMessageCodec.decode(frame.get());
-                inboundHandler.accept(senderOf(message), message);
+                String sender = senderOf(message);
+                if (!peerIds.contains(sender)) {
+                    log.warn("{}: rejected Raft message from unconfigured sender '{}'", self.id(), sender);
+                    return;
+                }
+                inboundHandler.accept(sender, message);
             }
         } catch (IOException e) {
             if (running) {

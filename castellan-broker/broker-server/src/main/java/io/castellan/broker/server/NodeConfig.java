@@ -21,8 +21,16 @@ public record NodeConfig(
         long electionTimeoutMaxMs,
         long heartbeatIntervalMs,
         long requestTimeoutMs,
-        long sessionSweepIntervalMs
+        long sessionSweepIntervalMs,
+        boolean allowInsecureNetwork
 ) {
+
+    public NodeConfig(String selfId, List<NodeAddress> nodes, Path dataDir, int defaultPartitionCount,
+                      long segmentBytesLimit, long electionTimeoutMinMs, long electionTimeoutMaxMs,
+                      long heartbeatIntervalMs, long requestTimeoutMs, long sessionSweepIntervalMs) {
+        this(selfId, nodes, dataDir, defaultPartitionCount, segmentBytesLimit, electionTimeoutMinMs,
+                electionTimeoutMaxMs, heartbeatIntervalMs, requestTimeoutMs, sessionSweepIntervalMs, false);
+    }
 
     public NodeConfig {
         nodes = List.copyOf(nodes);
@@ -31,6 +39,20 @@ public record NodeConfig(
         }
         if (electionTimeoutMinMs <= 0 || electionTimeoutMaxMs <= electionTimeoutMinMs) {
             throw new IllegalArgumentException("require 0 < electionTimeoutMinMs < electionTimeoutMaxMs");
+        }
+        if (!allowInsecureNetwork) {
+            if (nodes.stream().anyMatch(node -> !isLoopback(node.host()))) {
+                throw new IllegalArgumentException("non-loopback broker addresses require --allow-insecure-network; "
+                        + "the wire protocol has no authentication or TLS");
+            }
+        }
+    }
+
+    private static boolean isLoopback(String host) {
+        try {
+            return java.net.InetAddress.getByName(host).isLoopbackAddress();
+        } catch (java.net.UnknownHostException e) {
+            throw new IllegalArgumentException("could not resolve broker node host: " + host, e);
         }
     }
 
