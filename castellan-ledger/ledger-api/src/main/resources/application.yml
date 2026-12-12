@@ -10,4 +10,5 @@ spring:
     locations: classpath:db/migration
 
 server:
+  address: ${CASTELLAN_BIND_ADDRESS:127.0.0.1}
   port: 8080

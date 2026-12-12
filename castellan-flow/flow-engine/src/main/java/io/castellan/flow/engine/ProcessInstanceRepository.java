@@ -46,6 +46,16 @@ public final class ProcessInstanceRepository {
         return rows.stream().findFirst();
     }
 
+    /** Must be called inside a JDBC transaction; serializes signals, timer deliveries, and
+     * compensation for the same process instance across concurrent API requests. */
+    public Optional<ProcessInstanceRecord> findForUpdate(String id) {
+        List<ProcessInstanceRecord> rows = jdbc.query(
+                "SELECT id, process_id, definition_version, status, state_json, created_at, updated_at "
+                        + "FROM process_instances WHERE id = ? FOR UPDATE",
+                ProcessInstanceRepository::map, id);
+        return rows.stream().findFirst();
+    }
+
     private static ProcessInstanceRecord map(ResultSet rs, int rowNum) throws SQLException {
         return new ProcessInstanceRecord(
                 rs.getString("id"),

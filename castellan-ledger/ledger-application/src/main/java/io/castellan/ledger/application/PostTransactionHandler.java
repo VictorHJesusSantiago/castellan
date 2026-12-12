@@ -73,6 +73,7 @@ public final class PostTransactionHandler {
     private final FraudRuleEngine fraudRuleEngine;
     private final Duration velocityWindow;
     private final Clock clock;
+    private final AccountOperationLock accountOperationLock;
 
     public PostTransactionHandler(
             EventStore eventStore,
@@ -83,6 +84,20 @@ public final class PostTransactionHandler {
             FraudRuleEngine fraudRuleEngine,
             Duration velocityWindow,
             Clock clock) {
+        this(eventStore, accountRepository, idempotencyStore, recentActivityPort, balancePort,
+                fraudRuleEngine, velocityWindow, clock, new AccountOperationLock());
+    }
+
+    public PostTransactionHandler(
+            EventStore eventStore,
+            AccountRepository accountRepository,
+            IdempotencyStore idempotencyStore,
+            RecentActivityPort recentActivityPort,
+            BalancePort balancePort,
+            FraudRuleEngine fraudRuleEngine,
+            Duration velocityWindow,
+            Clock clock,
+            AccountOperationLock accountOperationLock) {
         this.eventStore = eventStore;
         this.accountRepository = accountRepository;
         this.idempotencyStore = idempotencyStore;
@@ -91,9 +106,15 @@ public final class PostTransactionHandler {
         this.fraudRuleEngine = fraudRuleEngine;
         this.velocityWindow = velocityWindow;
         this.clock = clock;
+        this.accountOperationLock = accountOperationLock;
     }
 
     public TransactionResult handle(PostTransactionCommand command) {
+        List<AccountId> accounts = command.postings().stream().map(PostingRequest::accountId).distinct().toList();
+        return accountOperationLock.withLocks(command.tenantId(), accounts, () -> handleLocked(command));
+    }
+
+    private TransactionResult handleLocked(PostTransactionCommand command) {
         TenantId tenantId = command.tenantId();
         String ledgerStream = Streams.ledger(tenantId);
 
@@ -104,8 +125,7 @@ public final class PostTransactionHandler {
             idempotencyStore.reserve(tenantId, command.idempotencyKey(), transactionId);
         }
 
-        List<DomainEvent> existingLedgerEvents = eventStore.load(ledgerStream);
-        Optional<TransactionPosted> alreadyPosted = findPosted(existingLedgerEvents, transactionId);
+        Optional<TransactionPosted> alreadyPosted = findPosted(ledgerStream, transactionId);
         if (alreadyPosted.isPresent()) {
             return new TransactionResult(transactionId, alreadyPosted.get().occurredAt(), isRetry);
         }
@@ -146,13 +166,20 @@ public final class PostTransactionHandler {
         return new TransactionResult(transactionId, now, false);
     }
 
-    private static Optional<TransactionPosted> findPosted(List<DomainEvent> events, TransactionId transactionId) {
-        for (DomainEvent event : events) {
-            if (event instanceof TransactionPosted posted && posted.transactionId().equals(transactionId)) {
-                return Optional.of(posted);
+    private Optional<TransactionPosted> findPosted(String streamId, TransactionId transactionId) {
+        long firstVersion = 1;
+        while (true) {
+            List<DomainEvent> page = eventStore.loadPage(streamId, firstVersion, 1_000);
+            for (DomainEvent event : page) {
+                if (event instanceof TransactionPosted posted && posted.transactionId().equals(transactionId)) {
+                    return Optional.of(posted);
+                }
             }
+            if (page.size() < 1_000) {
+                return Optional.empty();
+            }
+            firstVersion += page.size();
         }
-        return Optional.empty();
     }
 
     private static List<Posting> toPostings(List<PostingRequest> requests) {

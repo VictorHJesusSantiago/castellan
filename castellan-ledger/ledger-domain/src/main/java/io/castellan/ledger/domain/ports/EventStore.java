@@ -37,6 +37,17 @@ public interface EventStore {
      * aggregate exist yet" is exactly the question an empty replay result answers. */
     List<DomainEvent> load(String streamId);
 
+    /** A bounded, one-based page of events. Production adapters should implement this with SQL
+     * paging; the default preserves compatibility for small in-memory adapters. */
+    default List<DomainEvent> loadPage(String streamId, long firstVersion, int limit) {
+        if (firstVersion < 1 || limit < 1 || limit > 1_000) {
+            throw new IllegalArgumentException("firstVersion must be positive and limit must be between 1 and 1000");
+        }
+        List<DomainEvent> all = load(streamId);
+        int start = (int) Math.min(all.size(), firstVersion - 1);
+        return List.copyOf(all.subList(start, (int) Math.min(all.size(), (long) start + limit)));
+    }
+
     /** The number of events currently in {@code streamId} — {@code load(streamId).size()}, but
      * a real implementation can usually answer this without deserializing every event, so it's
      * its own method rather than a derived default. */

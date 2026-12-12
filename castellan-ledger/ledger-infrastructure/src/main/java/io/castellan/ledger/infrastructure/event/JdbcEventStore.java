@@ -150,6 +150,18 @@ public final class JdbcEventStore implements EventStore {
     }
 
     @Override
+    public List<DomainEvent> loadPage(String streamId, long firstVersion, int limit) {
+        if (firstVersion < 1 || limit < 1 || limit > 1_000) {
+            throw new IllegalArgumentException("event page must start at version >= 1 and contain 1-1000 rows");
+        }
+        return jdbc.query(
+                "SELECT event_type, payload_json FROM events WHERE stream_id = ? AND version >= ? "
+                        + "ORDER BY version ASC LIMIT ?",
+                (rs, i) -> codec.deserialize(rs.getString(1), rs.getString(2)),
+                streamId, firstVersion, limit);
+    }
+
+    @Override
     public long currentVersion(String streamId) {
         List<Long> rows = jdbc.query(
                 "SELECT version FROM streams WHERE stream_id = ?", (rs, i) -> rs.getLong(1), streamId);

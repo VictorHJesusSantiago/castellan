@@ -76,14 +76,14 @@ class LedgerApiIntegrationTest {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.set(TenantResolvingFilter.HEADER_NAME, tenantId.toString());
-        return restTemplate.exchange("http://localhost:" + port + path, HttpMethod.POST,
+        return restTemplate.exchange("http://127.0.0.1:" + port + path, HttpMethod.POST,
                 new HttpEntity<>(body, headers), responseType);
     }
 
     private <T> ResponseEntity<T> get(String path, TenantId tenantId, Class<T> responseType) {
         HttpHeaders headers = new HttpHeaders();
         headers.set(TenantResolvingFilter.HEADER_NAME, tenantId.toString());
-        return restTemplate.exchange("http://localhost:" + port + path, HttpMethod.GET,
+        return restTemplate.exchange("http://127.0.0.1:" + port + path, HttpMethod.GET,
                 new HttpEntity<>(headers), responseType);
     }
 
@@ -254,7 +254,7 @@ class LedgerApiIntegrationTest {
     @Test
     void missingTenantHeaderIsRejectedWith400() {
         ResponseEntity<String> response = restTemplate.getForEntity(
-                "http://localhost:" + port + "/accounts/" + UUID.randomUUID(), String.class);
+                "http://127.0.0.1:" + port + "/accounts/" + UUID.randomUUID(), String.class);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
     }
 
@@ -263,7 +263,7 @@ class LedgerApiIntegrationTest {
         HttpHeaders headers = new HttpHeaders();
         headers.set(TenantResolvingFilter.HEADER_NAME, "not-a-uuid");
         ResponseEntity<String> response = restTemplate.exchange(
-                "http://localhost:" + port + "/accounts/" + UUID.randomUUID(), HttpMethod.GET,
+                "http://127.0.0.1:" + port + "/accounts/" + UUID.randomUUID(), HttpMethod.GET,
                 new HttpEntity<>(headers), String.class);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
     }
@@ -359,8 +359,14 @@ class LedgerApiIntegrationTest {
                         new PostingDto(bob.value(), EntryType.CREDIT, new MoneyDto(200, "USD"))),
                 "audit-test", Map.of(), "e2e-audit-1"), TransactionResponse.class);
 
-        ResponseEntity<Object[]> response = get("/audit/accounts/" + alice, tenant, Object[].class);
+        ResponseEntity<Object[]> legacyResponse = get("/audit/accounts/" + alice, tenant, Object[].class);
+        assertThat(legacyResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(legacyResponse.getBody()).isNotEmpty();
+
+        ResponseEntity<Map> response = get("/audit/accounts/" + alice + "/pages", tenant, Map.class);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).isNotEmpty();
+        assertThat(response.getBody()).containsKeys(
+                "events", "nextAccountVersion", "nextLedgerVersion", "hasMore");
+        assertThat((List<?>) response.getBody().get("events")).isNotEmpty();
     }
 }

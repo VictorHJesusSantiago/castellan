@@ -1,6 +1,8 @@
 package io.castellan.ledger.api.service;
 
 import io.castellan.ledger.application.ports.AccountRepository;
+import io.castellan.ledger.application.ports.BalancePort;
+import io.castellan.ledger.application.AccountOperationLock;
 import io.castellan.ledger.domain.Account;
 import io.castellan.ledger.domain.AccountId;
 import io.castellan.ledger.domain.TenantId;
@@ -27,10 +29,15 @@ import java.util.List;
 public final class AccountLifecycleService {
 
     private final AccountRepository accountRepository;
+    private final BalancePort balancePort;
+    private final AccountOperationLock accountOperationLock;
     private final Clock clock;
 
-    public AccountLifecycleService(AccountRepository accountRepository, Clock clock) {
+    public AccountLifecycleService(AccountRepository accountRepository, BalancePort balancePort,
+                                   AccountOperationLock accountOperationLock, Clock clock) {
         this.accountRepository = accountRepository;
+        this.balancePort = balancePort;
+        this.accountOperationLock = accountOperationLock;
         this.clock = clock;
     }
 
@@ -45,27 +52,37 @@ public final class AccountLifecycleService {
     }
 
     public Account freeze(TenantId tenantId, AccountId accountId, String reason) {
-        Account account = requireExisting(tenantId, accountId);
-        var frozen = account.freeze(reason, clock.instant());
-        accountRepository.append(tenantId, accountId, account.version(), List.of(frozen));
-        account.apply(frozen);
-        return account;
+        return accountOperationLock.withLocks(tenantId, List.of(accountId), () -> {
+            Account account = requireExisting(tenantId, accountId);
+            var frozen = account.freeze(reason, clock.instant());
+            accountRepository.append(tenantId, accountId, account.version(), List.of(frozen));
+            account.apply(frozen);
+            return account;
+        });
     }
 
     public Account unfreeze(TenantId tenantId, AccountId accountId, String reason) {
-        Account account = requireExisting(tenantId, accountId);
-        var unfrozen = account.unfreeze(reason, clock.instant());
-        accountRepository.append(tenantId, accountId, account.version(), List.of(unfrozen));
-        account.apply(unfrozen);
-        return account;
+        return accountOperationLock.withLocks(tenantId, List.of(accountId), () -> {
+            Account account = requireExisting(tenantId, accountId);
+            var unfrozen = account.unfreeze(reason, clock.instant());
+            accountRepository.append(tenantId, accountId, account.version(), List.of(unfrozen));
+            account.apply(unfrozen);
+            return account;
+        });
     }
 
     public Account close(TenantId tenantId, AccountId accountId, String reason) {
-        Account account = requireExisting(tenantId, accountId);
-        var closed = account.close(reason, clock.instant());
-        accountRepository.append(tenantId, accountId, account.version(), List.of(closed));
-        account.apply(closed);
-        return account;
+        return accountOperationLock.withLocks(tenantId, List.of(accountId), () -> {
+            Account account = requireExisting(tenantId, accountId);
+            var balance = balancePort.currentBalance(tenantId, accountId);
+            if (!balance.isZero()) {
+                throw new IllegalStateException("cannot close an account with a non-zero balance");
+            }
+            var closed = account.close(reason, clock.instant());
+            accountRepository.append(tenantId, accountId, account.version(), List.of(closed));
+            account.apply(closed);
+            return account;
+        });
     }
 
     private Account requireExisting(TenantId tenantId, AccountId accountId) {

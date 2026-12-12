@@ -28,9 +28,9 @@ explaining the reasoning, and "finishing" them would mean building a different, 
   `HttpsURLConnection`, which extends it) is instrumented. `java.net.http.HttpClient` (JDK 11+) is
   explicitly not — its real implementation is a JDK-internal class this class-body-weaving strategy
   cannot reach without call-site rewriting at every caller, a different and larger project.
-- **`apm-agent`'s `JdbcInstrumentationRule`**: captures the SQL statement text (`db.statement`) but
-  never bind parameter values — a stated privacy boundary (bind values routinely carry PII), not an
-  oversight.
+- **`apm-agent`'s `JdbcInstrumentationRule`**: records only a generic JDBC operation name, duration,
+  and error status. SQL text and bind parameter values are not copied into spans because either may
+  expose literals, schema details, or PII.
 - **`apm-agent`'s `SpringMvcInstrumentationRule`**: inbound trace continuation only works for a
   handler that takes an explicit `HttpServletRequest` parameter, and the mapping's actual route
   (`/orders/{id}`) is never read — the span name is `SimpleClassName.methodName`. Real inbound
@@ -57,8 +57,11 @@ explaining the reasoning, and "finishing" them would mean building a different, 
 - **`flow-engine`**: parsed BPMN XML is re-parsed on every instance resume rather than cached
   (deliberately, for now — see `ProcessEngine`'s own docs) — a real high-throughput deployment
   would want to cache parsed, immutable definitions keyed by `(processId, version)`.
-- **`ledger-api`**: no pagination on list endpoints (`AuditController`, transaction history) — fine
-  at this project's test scale, a real gap at production data volumes.
+- **`ledger-api`**: `/audit/accounts/{id}/pages` reads bounded pages from the account and
+  tenant-ledger streams using independent cursors. The legacy `/audit/accounts/{id}` still returns
+  an array for histories up to 200 source events and returns HTTP 413 above that limit, directing
+  clients to the paged route. Callers must advance both cursors; the page route does not provide a
+  single globally ordered database cursor.
 - **Cross-system integration**: the four systems are independently complete and independently
   tested, but nothing wires them together (e.g. the ledger publishing domain events to the broker
   instead of `LoggingOutboxPublisher`, or `flow-engine` service tasks calling the ledger's API). Each
