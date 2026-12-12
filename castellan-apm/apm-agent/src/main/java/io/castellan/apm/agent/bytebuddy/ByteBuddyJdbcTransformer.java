@@ -104,10 +104,8 @@ public final class ByteBuddyJdbcTransformer {
         }
 
         @Advice.OnMethodEnter
-        public static Object enter(@Advice.Origin("#m") String methodName, @Advice.Argument(0) String sql) {
-            Object span = AgentBridge.start("CLIENT", "JDBC " + methodName);
-            AgentBridge.setAttribute(span, "db.statement", sql);
-            return span;
+        public static Object enter(@Advice.Origin("#m") String methodName) {
+            return AgentBridge.start("CLIENT", "JDBC " + methodName);
         }
 
         @Advice.OnMethodExit(onThrowable = Throwable.class)

@@ -33,9 +33,8 @@ public record MethodWeavingPlan(
     }
 
     /** A JDBC call: {@code CLIENT} span, no remote-parent extraction, one attribute capture (the SQL text argument). */
-    public static MethodWeavingPlan jdbc(String spanName, int sqlArgIndex) {
-        return new MethodWeavingPlan(
-                SpanKind.CLIENT, spanName, -1, List.of(new AttributeCapture("db.statement", sqlArgIndex)), false);
+    public static MethodWeavingPlan jdbc(String spanName) {
+        return new MethodWeavingPlan(SpanKind.CLIENT, spanName, -1, List.of(), false);
     }
 
     /** An outbound {@code HttpURLConnection.connect()} call: {@code CLIENT} span, injects the outbound {@code traceparent} header. */

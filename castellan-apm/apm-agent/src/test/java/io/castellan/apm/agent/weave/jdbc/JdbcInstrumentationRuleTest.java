@@ -29,7 +29,7 @@ class JdbcInstrumentationRuleTest {
     private static final String FIXTURE_INTERFACE = "com/example/jdbcapp/FakeJdbcStatement";
 
     @Test
-    void wovenExecuteReturnsTheOriginalValueAndReportsAnOkSpanWithTheSqlTextAttribute() throws Exception {
+    void wovenExecuteReturnsTheOriginalValueWithoutCapturingSqlText() throws Exception {
         CapturingExporter exporter = new CapturingExporter().installAsActiveTracer();
         FakeJdbcStatement instance = loadWovenFixture();
 
@@ -41,7 +41,7 @@ class JdbcInstrumentationRuleTest {
         assertThat(span.name()).isEqualTo("JDBC execute");
         assertThat(span.kind()).isEqualTo(SpanKind.CLIENT);
         assertThat(span.status()).isEqualTo(SpanStatus.OK);
-        assertThat(span.attributes()).containsEntry("db.statement", "SELECT * FROM accounts WHERE id = ?");
+        assertThat(span.attributes()).doesNotContainKey("db.statement");
     }
 
     @Test
@@ -57,8 +57,8 @@ class JdbcInstrumentationRuleTest {
         SpanData span = exporter.exported.get(0);
         assertThat(span.name()).isEqualTo("JDBC executeUpdate");
         assertThat(span.status()).isEqualTo(SpanStatus.ERROR);
-        assertThat(span.errorMessage()).contains("IllegalStateException").contains("boom: DELETE FROM accounts");
-        assertThat(span.attributes()).containsEntry("db.statement", "DELETE FROM accounts");
+        assertThat(span.errorMessage()).isEqualTo("java.lang.IllegalStateException");
+        assertThat(span.attributes()).doesNotContainKey("db.statement");
     }
 
     @Test
