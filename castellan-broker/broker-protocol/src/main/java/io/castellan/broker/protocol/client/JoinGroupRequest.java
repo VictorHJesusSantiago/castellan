@@ -30,5 +30,18 @@ public record JoinGroupRequest(
 
     public JoinGroupRequest {
         topics = List.copyOf(topics);
+        if (groupId == null || groupId.isBlank() || groupId.length() > 249) {
+            throw new IllegalArgumentException("groupId must contain 1-249 characters");
+        }
+        if (memberId != null && memberId.length() > 249) {
+            throw new IllegalArgumentException("memberId must be at most 249 characters");
+        }
+        if (topics.isEmpty() || topics.size() > 100) {
+            throw new IllegalArgumentException("join request must contain 1-100 topics");
+        }
+        topics.forEach(TopicPartition::requireValidTopic);
+        if (sessionTimeoutMs < 1 || sessionTimeoutMs > 300_000) {
+            throw new IllegalArgumentException("sessionTimeoutMs must be between 1 and 300000");
+        }
     }
 }

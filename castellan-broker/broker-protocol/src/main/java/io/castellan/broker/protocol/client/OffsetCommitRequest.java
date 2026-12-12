@@ -14,4 +14,15 @@ public record OffsetCommitRequest(
         int partition,
         long offset
 ) implements ClientMessage {
+
+    public OffsetCommitRequest {
+        if (groupId == null || groupId.isBlank() || groupId.length() > 249
+                || memberId == null || memberId.length() > 249) {
+            throw new IllegalArgumentException("groupId/memberId must contain at most 249 characters");
+        }
+        new TopicPartition(topic, partition);
+        if (offset < 0) {
+            throw new IllegalArgumentException("offset must not be negative");
+        }
+    }
 }

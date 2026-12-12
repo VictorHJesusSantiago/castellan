@@ -123,7 +123,7 @@ public final class ClientProtocolCodec {
                     r.readString(), r.readInt(), r.readLong(), r.readInt());
             case MessageType.FETCH_RESPONSE -> {
                 ErrorCode ec = readErrorCode(r);
-                int count = r.readInt();
+                int count = r.readCount("fetch records", 24);
                 List<RecordWire> records = new ArrayList<>(count);
                 for (int i = 0; i < count; i++) {
                     records.add(new RecordWire(r.readLong(), r.readLong(), r.readBytes(), r.readBytes()));
@@ -134,7 +134,7 @@ public final class ClientProtocolCodec {
             case MessageType.METADATA_RESPONSE -> {
                 int partitionCount = r.readInt();
                 String leaderId = r.readString();
-                int nodeCount = r.readInt();
+                int nodeCount = r.readCount("metadata nodes", 12);
                 List<NodeInfo> nodes = new ArrayList<>(nodeCount);
                 for (int i = 0; i < nodeCount; i++) {
                     nodes.add(new NodeInfo(r.readString(), r.readString(), r.readInt()));
@@ -144,7 +144,7 @@ public final class ClientProtocolCodec {
             case MessageType.JOIN_GROUP_REQUEST -> {
                 String groupId = r.readString();
                 String memberId = r.readString();
-                int topicCount = r.readInt();
+                int topicCount = r.readCount("join topics", 4);
                 List<String> topics = new ArrayList<>(topicCount);
                 for (int i = 0; i < topicCount; i++) {
                     topics.add(r.readString());
@@ -156,7 +156,7 @@ public final class ClientProtocolCodec {
                 String leaderHint = r.readString();
                 int generationId = r.readInt();
                 String memberId = r.readString();
-                int count = r.readInt();
+                int count = r.readCount("assigned partitions", 8);
                 List<TopicPartition> assigned = new ArrayList<>(count);
                 for (int i = 0; i < count; i++) {
                     assigned.add(new TopicPartition(r.readString(), r.readInt()));

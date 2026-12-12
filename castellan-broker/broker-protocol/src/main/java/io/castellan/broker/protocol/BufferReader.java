@@ -19,6 +19,9 @@ import java.nio.charset.StandardCharsets;
  */
 public final class BufferReader {
 
+    /** Absolute bound for collection sizes decoded from an untrusted frame. */
+    public static final int MAX_COLLECTION_SIZE = 100_000;
+
     private final ByteBuffer buf;
 
     public BufferReader(byte[] data) {
@@ -47,6 +50,25 @@ public final class BufferReader {
         } catch (BufferUnderflowException e) {
             throw new ProtocolException("truncated message: expected a long", e);
         }
+    }
+
+    /** Reads and validates a collection count before a decoder allocates its backing collection.
+     * The minimum encoded item size also rejects counts that cannot fit in the remaining frame. */
+    public int readCount(String field, int minimumBytesPerItem) {
+        return readCount(field, MAX_COLLECTION_SIZE, minimumBytesPerItem);
+    }
+
+    public int readCount(String field, int maxCount, int minimumBytesPerItem) {
+        int count = readInt();
+        if (count < 0 || count > maxCount) {
+            throw new ProtocolException("corrupt message: " + field + " count " + count
+                    + " is outside [0, " + maxCount + "]");
+        }
+        if (minimumBytesPerItem <= 0 || count > buf.remaining() / minimumBytesPerItem) {
+            throw new ProtocolException("corrupt message: " + field + " count " + count
+                    + " cannot fit in " + buf.remaining() + " remaining bytes");
+        }
+        return count;
     }
 
     /** Reads a length-prefixed byte array previously written by {@link BufferWriter#writeBytes},
