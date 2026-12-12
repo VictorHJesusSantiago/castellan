@@ -160,6 +160,20 @@ public final class FileRaftLog implements RaftLog, AutoCloseable {
         return out;
     }
 
+    @Override
+    public synchronized List<LogEntry> entriesFrom(long fromIndexInclusive, int maxEntries) {
+        if (maxEntries < 1 || fromIndexInclusive > lastIndex()) {
+            return List.of();
+        }
+        long start = Math.max(fromIndexInclusive, 1);
+        long end = Math.min(lastIndex(), start + maxEntries - 1L);
+        List<LogEntry> out = new ArrayList<>((int) (end - start + 1));
+        for (long i = start; i <= end; i++) {
+            out.add(readEntryAt((int) (i - 1)));
+        }
+        return out;
+    }
+
     private LogEntry readEntryAt(int listSlot) {
         long filePosition = index.get(listSlot).filePosition();
         try {

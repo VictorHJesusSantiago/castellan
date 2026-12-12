@@ -34,8 +34,12 @@ final class PartitionLogRegistry implements Closeable {
     }
 
     PartitionLog get(TopicPartition tp) {
-        return logs.computeIfAbsent(tp, key -> PartitionLog.open(
-                dataDir.resolve(key.topic()).resolve("partition-" + key.partition()), segmentBytesLimit));
+        Path root = dataDir.toAbsolutePath().normalize();
+        Path partitionDir = root.resolve(tp.topic()).resolve("partition-" + tp.partition()).normalize();
+        if (!partitionDir.startsWith(root)) {
+            throw new IllegalArgumentException("partition path escapes the broker data directory");
+        }
+        return logs.computeIfAbsent(tp, key -> PartitionLog.open(partitionDir, segmentBytesLimit));
     }
 
     @Override

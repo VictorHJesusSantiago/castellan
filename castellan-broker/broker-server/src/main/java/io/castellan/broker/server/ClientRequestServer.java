@@ -12,6 +12,7 @@ import java.net.InetSocketAddress;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.util.Optional;
+import java.util.concurrent.Semaphore;
 
 /**
  * The client-facing listener: one accepted connection per client, each served by its own thread
@@ -25,9 +26,12 @@ import java.util.Optional;
 final class ClientRequestServer implements Closeable {
 
     private static final Logger log = LoggerFactory.getLogger(ClientRequestServer.class);
+    private static final int MAX_ACTIVE_CONNECTIONS = 16;
+    private static final int MAX_CLIENT_FRAME_LENGTH = 10 * 1024 * 1024;
 
     private final NodeAddress self;
     private final BrokerRequestHandler handler;
+    private final Semaphore connectionPermits = new Semaphore(MAX_ACTIVE_CONNECTIONS);
     private volatile boolean running;
     private ServerSocketChannel serverChannel;
     private Thread acceptThread;
@@ -57,16 +61,32 @@ final class ClientRequestServer implements Closeable {
                 }
                 return;
             }
-            Thread worker = new Thread(() -> serveConnection(channel), "client-conn-" + self.id());
-            worker.setDaemon(true);
-            worker.start();
+            if (!connectionPermits.tryAcquire()) {
+                closeQuietly(channel);
+                continue;
+            }
+            try {
+                Thread worker = new Thread(() -> {
+                    try {
+                        serveConnection(channel);
+                    } finally {
+                        connectionPermits.release();
+                    }
+                }, "client-conn-" + self.id());
+                worker.setDaemon(true);
+                worker.start();
+            } catch (RuntimeException e) {
+                connectionPermits.release();
+                closeQuietly(channel);
+                log.warn("{}: could not start client connection worker: {}", self.id(), e.toString());
+            }
         }
     }
 
     private void serveConnection(SocketChannel channel) {
         try {
             while (running) {
-                Optional<Frame> frame = Frame.readFrom(channel);
+                Optional<Frame> frame = Frame.readFrom(channel, MAX_CLIENT_FRAME_LENGTH);
                 if (frame.isEmpty()) {
                     return;
                 }

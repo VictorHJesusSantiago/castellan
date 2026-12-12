@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -42,11 +43,16 @@ import java.util.concurrent.TimeUnit;
  */
 final class GroupCoordinator implements Closeable {
 
+    private static final int MAX_ACTIVE_GROUPS = 1_024;
+    private static final int MAX_MEMBERS_PER_GROUP = 256;
+    private static final int MAX_TOTAL_MEMBERS = 10_000;
+
     private static final Logger log = LoggerFactory.getLogger(GroupCoordinator.class);
 
     private final int partitionCount;
     private final long sessionSweepIntervalMs;
     private final Map<String, Group> groups = new ConcurrentHashMap<>();
+    private final AtomicInteger totalMembers = new AtomicInteger();
     private final ScheduledExecutorService sweeper;
 
     GroupCoordinator(int partitionCount, long sessionSweepIntervalMs) {
@@ -94,13 +100,36 @@ final class GroupCoordinator implements Closeable {
     }
 
     JoinResult join(String groupId, String requestedMemberId, List<String> topics, int sessionTimeoutMs) {
-        Group group = groups.computeIfAbsent(groupId, Group::new);
+        Group group = groups.get(groupId);
+        if (group == null) {
+            synchronized (groups) {
+                group = groups.get(groupId);
+                if (group == null) {
+                    if (groups.size() >= MAX_ACTIVE_GROUPS) {
+                        throw new IllegalStateException("broker group capacity reached");
+                    }
+                    group = new Group(groupId);
+                    groups.put(groupId, group);
+                }
+            }
+        }
         synchronized (group) {
             String memberId = (requestedMemberId == null || requestedMemberId.isBlank())
                     ? groupId + "-" + UUID.randomUUID()
                     : requestedMemberId;
+            if (!group.members.containsKey(memberId)
+                    && (group.members.size() >= MAX_MEMBERS_PER_GROUP
+                    || totalMembers.get() >= MAX_TOTAL_MEMBERS)) {
+                removeIfEmpty(groupId, group);
+                throw new IllegalStateException("broker consumer-group member capacity reached");
+            }
+            boolean newMember = !group.members.containsKey(memberId);
+            if (newMember && totalMembers.incrementAndGet() > MAX_TOTAL_MEMBERS) {
+                totalMembers.decrementAndGet();
+                removeIfEmpty(groupId, group);
+                throw new IllegalStateException("broker consumer-group member capacity reached");
+            }
             group.members.put(memberId, new Member(memberId, topics, sessionTimeoutMs));
-            group.topics.addAll(topics);
             rebalance(group);
             List<TopicPartition> assigned = group.assignment.getOrDefault(memberId, List.of());
             log.info("group {} member {} joined: generation={} assigned={}", groupId, memberId, group.generationId, assigned);
@@ -133,7 +162,9 @@ final class GroupCoordinator implements Closeable {
         }
         synchronized (group) {
             if (group.members.remove(memberId) != null) {
+                totalMembers.decrementAndGet();
                 rebalance(group);
+                removeIfEmpty(groupId, group);
             }
             return ErrorCode.NONE;
         }
@@ -162,17 +193,21 @@ final class GroupCoordinator implements Closeable {
      * demoted former leader never answers a stale query with membership only it remembers. */
     void clear() {
         groups.clear();
+        totalMembers.set(0);
     }
 
     private void sweep() {
         long now = System.currentTimeMillis();
         for (Group group : groups.values()) {
             synchronized (group) {
+                int before = group.members.size();
                 boolean evicted = group.members.values()
                         .removeIf(m -> now - m.lastHeartbeatMillis > m.sessionTimeoutMs);
                 if (evicted) {
+                    totalMembers.addAndGet(group.members.size() - before);
                     log.info("group {} evicted stale member(s) on session timeout; rebalancing", group.groupId);
                     rebalance(group);
+                    removeIfEmpty(group.groupId, group);
                 }
             }
         }
@@ -183,6 +218,8 @@ final class GroupCoordinator implements Closeable {
      * across that topic's subscribers, sorted by member id for reproducibility. */
     private void rebalance(Group group) {
         group.generationId++;
+        group.topics.clear();
+        group.members.values().forEach(member -> group.topics.addAll(member.topics));
         Map<String, List<TopicPartition>> newAssignment = new LinkedHashMap<>();
         for (String memberId : group.members.keySet()) {
             newAssignment.put(memberId, new ArrayList<>());
@@ -202,6 +239,14 @@ final class GroupCoordinator implements Closeable {
             }
         }
         group.assignment = newAssignment;
+    }
+
+    private void removeIfEmpty(String groupId, Group group) {
+        if (group.members.isEmpty()) {
+            synchronized (groups) {
+                groups.remove(groupId, group);
+            }
+        }
     }
 
     @Override

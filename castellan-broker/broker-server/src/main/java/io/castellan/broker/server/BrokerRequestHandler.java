@@ -40,6 +40,9 @@ import java.util.concurrent.TimeoutException;
  */
 final class BrokerRequestHandler {
 
+    private static final int MAX_FETCH_RECORDS = 1_000;
+    private static final long MAX_FETCH_BYTES = 8L * 1024 * 1024;
+
     private final RaftEventLoop eventLoop;
     private final CommandApplier applier;
     private final PartitionLogRegistry partitionLogs;
@@ -89,7 +92,8 @@ final class BrokerRequestHandler {
 
     private FetchResponse handleFetch(FetchRequest r) {
         PartitionLog log = partitionLogs.get(new TopicPartition(r.topic(), r.partition()));
-        List<Record> records = log.read(r.fromOffsetInclusive(), r.maxRecords());
+        List<Record> records = log.read(r.fromOffsetInclusive(),
+                Math.min(r.maxRecords(), MAX_FETCH_RECORDS), MAX_FETCH_BYTES);
         List<RecordWire> wire = records.stream()
                 .map(rec -> new RecordWire(rec.offset(), rec.timestamp(), rec.key(), rec.value()))
                 .toList();

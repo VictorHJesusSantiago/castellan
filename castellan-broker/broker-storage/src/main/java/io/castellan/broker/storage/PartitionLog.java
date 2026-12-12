@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -59,6 +60,7 @@ public final class PartitionLog implements Closeable {
         PartitionLog partitionLog = new PartitionLog(dir, segmentBytesLimit);
         try {
             Files.createDirectories(dir);
+            recoverCompactionArtifacts(dir);
             List<Long> baseOffsets = new ArrayList<>();
             try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir, "*.log")) {
                 for (Path p : stream) {
@@ -108,7 +110,13 @@ public final class PartitionLog implements Closeable {
     /** Up to {@code maxRecords} records starting from the first offset {@code >=
      * fromOffsetInclusive}, spanning as many segments as needed. */
     public synchronized List<Record> read(long fromOffsetInclusive, int maxRecords) {
-        if (fromOffsetInclusive >= nextOffset || maxRecords <= 0) {
+        return read(fromOffsetInclusive, maxRecords, Long.MAX_VALUE);
+    }
+
+    /** Reads records under both a count and encoded-size budget; the final record may take the
+     * result slightly over the byte budget only when it is the first record and cannot be split. */
+    public synchronized List<Record> read(long fromOffsetInclusive, int maxRecords, long maxBytes) {
+        if (fromOffsetInclusive >= nextOffset || maxRecords <= 0 || maxBytes <= 0) {
             return List.of();
         }
         List<Record> out = new ArrayList<>();
@@ -116,9 +124,18 @@ public final class PartitionLog implements Closeable {
         Iterator<Segment> it = (startEntry != null ? segments.tailMap(startEntry.getKey(), true) : segments)
                 .values().iterator();
         long from = fromOffsetInclusive;
+        long bytes = 0;
         while (it.hasNext() && out.size() < maxRecords) {
-            List<Record> part = it.next().read(from, maxRecords - out.size());
-            out.addAll(part);
+            Segment.BoundedRead part = it.next().readBounded(
+                    from, maxRecords - out.size(), maxBytes - bytes);
+            out.addAll(part.records());
+            bytes += part.bytes();
+            if (part.stoppedAtByteLimit() || bytes >= maxBytes) {
+                break;
+            }
+            if (!part.records().isEmpty()) {
+                from = part.records().get(part.records().size() - 1).offset() + 1;
+            }
         }
         return out;
     }
@@ -201,7 +218,8 @@ public final class PartitionLog implements Closeable {
      * Kafka's own incremental, crash-resumable cleaner in one respect: it rewrites all eligible
      * closed segments in one synchronous pass rather than incrementally cleaning one "dirty" range
      * at a time — acceptable at this project's data volumes, but it does mean a very large backlog
-     * of closed segments compacts in one longer pause rather than many short ones.
+     * of closed segments compacts in one longer pause rather than many short ones. A backup directory
+     * makes replacement recoverable: an interrupted install restores the original segments on open.
      *
      * @return the number of records dropped by compaction
      */
@@ -240,7 +258,13 @@ public final class PartitionLog implements Closeable {
 
         long newBaseOffset = closed.get(0).baseOffset();
         Path tempDir = dir.resolve(".compact-tmp");
+        Path backupDir = dir.resolve(".compact-backup");
+        Path cleanupDir = dir.resolve(".compact-cleanup");
         try {
+            if (Files.exists(backupDir)) {
+                throw new IOException("a previous compaction backup still requires recovery");
+            }
+            deleteRecursively(tempDir);
             Files.createDirectories(tempDir);
             Files.deleteIfExists(Segment.logPathFor(tempDir, newBaseOffset));
             Files.deleteIfExists(Segment.indexPathFor(tempDir, newBaseOffset));
@@ -261,24 +285,95 @@ public final class PartitionLog implements Closeable {
         temp.flush();
         temp.close();
 
-        for (Segment segment : closed) {
-            segments.remove(segment.baseOffset());
-            segment.deleteFiles();
-        }
         try {
+            Files.createDirectory(backupDir);
+            for (Segment segment : closed) {
+                segment.flush();
+                segment.close();
+                Files.move(Segment.logPathFor(dir, segment.baseOffset()),
+                        Segment.logPathFor(backupDir, segment.baseOffset()));
+                Files.move(Segment.indexPathFor(dir, segment.baseOffset()),
+                        Segment.indexPathFor(backupDir, segment.baseOffset()));
+            }
             Files.move(Segment.logPathFor(tempDir, newBaseOffset), Segment.logPathFor(dir, newBaseOffset),
                     StandardCopyOption.REPLACE_EXISTING);
             Files.move(Segment.indexPathFor(tempDir, newBaseOffset), Segment.indexPathFor(dir, newBaseOffset),
                     StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException e) {
+            Segment replacement = Segment.openOrCreate(dir, newBaseOffset);
+            for (Segment segment : closed) {
+                segments.remove(segment.baseOffset());
+            }
+            segments.put(newBaseOffset, replacement);
+            Files.move(backupDir, cleanupDir, StandardCopyOption.ATOMIC_MOVE);
+            deleteRecursively(cleanupDir);
+            deleteRecursively(tempDir);
+        } catch (IOException | RuntimeException e) {
+            try {
+                recoverCompactionArtifacts(dir);
+                reloadSegments();
+            } catch (IOException | RuntimeException recoveryFailure) {
+                e.addSuppressed(recoveryFailure);
+            }
             throw new StorageException("failed to install compacted segment at base offset " + newBaseOffset, e);
         }
-        Segment replacement = Segment.openOrCreate(dir, newBaseOffset);
-        segments.put(newBaseOffset, replacement);
 
         int dropped = (int) (originalCount - retained);
         log.info("compaction on {}: {} records -> {} records ({} dropped)", dir, originalCount, retained, dropped);
         return dropped;
+    }
+
+    private void reloadSegments() throws IOException {
+        for (Segment segment : segments.values()) {
+            segment.close();
+        }
+        segments.clear();
+        List<Long> baseOffsets = new ArrayList<>();
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir, "*.log")) {
+            for (Path path : stream) {
+                String name = path.getFileName().toString();
+                baseOffsets.add(Long.parseLong(name.substring(0, name.length() - ".log".length())));
+            }
+        }
+        baseOffsets.sort(Long::compareTo);
+        for (long baseOffset : baseOffsets) {
+            segments.put(baseOffset, Segment.openOrCreate(dir, baseOffset));
+        }
+        if (segments.isEmpty()) {
+            active = Segment.openOrCreate(dir, 0);
+            segments.put(0L, active);
+        } else {
+            active = segments.lastEntry().getValue();
+        }
+        nextOffset = active.nextOffset();
+    }
+
+    private static void recoverCompactionArtifacts(Path dir) throws IOException {
+        Path cleanupDir = dir.resolve(".compact-cleanup");
+        Path backupDir = dir.resolve(".compact-backup");
+        Path tempDir = dir.resolve(".compact-tmp");
+
+        // Renaming backup to cleanup is the commit point: once present, the new segment set is valid.
+        deleteRecursively(cleanupDir);
+        if (Files.isDirectory(backupDir)) {
+            try (DirectoryStream<Path> backups = Files.newDirectoryStream(backupDir)) {
+                for (Path backup : backups) {
+                    Files.move(backup, dir.resolve(backup.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+            deleteRecursively(backupDir);
+        }
+        deleteRecursively(tempDir);
+    }
+
+    private static void deleteRecursively(Path path) throws IOException {
+        if (!Files.exists(path)) {
+            return;
+        }
+        try (var paths = Files.walk(path)) {
+            for (Path child : paths.sorted(Comparator.reverseOrder()).toList()) {
+                Files.deleteIfExists(child);
+            }
+        }
     }
 
     @Override

@@ -211,18 +211,35 @@ final class Segment implements Closeable {
      * {@code maxRecords}, found by binary-searching the index (entries are sorted by offset since
      * offsets only ever increase within a segment). */
     synchronized List<Record> read(long fromOffsetInclusive, int maxRecords) {
+        return readBounded(fromOffsetInclusive, maxRecords, Long.MAX_VALUE).records();
+    }
+
+    synchronized BoundedRead readBounded(long fromOffsetInclusive, int maxRecords, long maxBytes) {
         try {
             int entryCount = (int) (indexChannel.size() / INDEX_ENTRY_BYTES);
             int start = firstIndexAtOrAfter(fromOffsetInclusive, entryCount);
             List<Record> out = new ArrayList<>();
+            long bytes = 0;
             for (int i = start; i < entryCount && out.size() < maxRecords; i++) {
                 long filePosition = readIndexEntryFilePosition(i);
-                out.add(readRecordAt(filePosition));
+                Record record = readRecordAt(filePosition);
+                long recordBytes = 24L + (record.key() == null ? 0 : record.key().length) + record.value().length;
+                if (!out.isEmpty() && bytes + recordBytes > maxBytes) {
+                    return new BoundedRead(out, bytes, true);
+                }
+                out.add(record);
+                bytes += recordBytes;
+                if (bytes >= maxBytes && i + 1 < entryCount) {
+                    return new BoundedRead(out, bytes, true);
+                }
             }
-            return out;
+            return new BoundedRead(out, bytes, false);
         } catch (IOException e) {
             throw new StorageException("failed to read from segment " + logPath, e);
         }
+    }
+
+    record BoundedRead(List<Record> records, long bytes, boolean stoppedAtByteLimit) {
     }
 
     private int firstIndexAtOrAfter(long target, int entryCount) throws IOException {
