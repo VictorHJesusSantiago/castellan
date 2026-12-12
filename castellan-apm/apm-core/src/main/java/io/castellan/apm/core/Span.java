@@ -1,7 +1,5 @@
 package io.castellan.apm.core;
 
-import java.io.PrintWriter;
-import java.io.StringWriter;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -79,7 +77,8 @@ public final class Span {
     }
 
     public Span setAttribute(String key, String value) {
-        if (key != null && value != null) {
+        if (key != null && value != null && key.length() <= 128 && value.length() <= 2_048
+                && (attributes.containsKey(key) || attributes.size() < 100)) {
             attributes.put(key, value);
         }
         return this;
@@ -98,10 +97,10 @@ public final class Span {
             return this;
         }
         this.status = SpanStatus.ERROR;
-        this.errorMessage = error.getClass().getName() + ": " + error.getMessage();
-        StringWriter sw = new StringWriter();
-        error.printStackTrace(new PrintWriter(sw));
-        this.errorStackTrace = sw.toString();
+        // Exception messages and stack traces commonly contain request data, SQL values, paths,
+        // credentials, and user identifiers. Record the type only; the status retains the failure signal.
+        this.errorMessage = error.getClass().getName();
+        this.errorStackTrace = null;
         return this;
     }
 

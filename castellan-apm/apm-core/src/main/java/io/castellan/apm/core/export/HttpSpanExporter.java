@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.castellan.apm.core.SpanData;
 import java.io.IOException;
 import java.net.URI;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -56,9 +58,15 @@ public final class HttpSpanExporter implements SpanExporter, AutoCloseable {
     }
 
     public HttpSpanExporter(String collectorSpansUrl, int maxBatchSize, Duration flushInterval) {
-        this.endpoint = URI.create(Objects.requireNonNull(collectorSpansUrl, "collectorSpansUrl"));
-        if (maxBatchSize < 1) {
-            throw new IllegalArgumentException("maxBatchSize must be >= 1");
+        this.endpoint = validatedEndpoint(URI.create(Objects.requireNonNull(collectorSpansUrl, "collectorSpansUrl")));
+        if (maxBatchSize < 1 || maxBatchSize > 1_000) {
+            throw new IllegalArgumentException("maxBatchSize must be between 1 and 1000");
+        }
+        if (flushInterval == null || flushInterval.isZero() || flushInterval.isNegative()) {
+            throw new IllegalArgumentException("flushInterval must be positive");
+        }
+        if (flushInterval.toMillis() < 1) {
+            throw new IllegalArgumentException("flushInterval must be at least 1 millisecond");
         }
         this.maxBatchSize = maxBatchSize;
         this.httpClient = HttpClient.newBuilder()
@@ -67,6 +75,24 @@ public final class HttpSpanExporter implements SpanExporter, AutoCloseable {
         this.flusher = Executors.newSingleThreadScheduledExecutor(daemonThreadFactory());
         this.flusher.scheduleAtFixedRate(
                 this::flush, flushInterval.toMillis(), flushInterval.toMillis(), TimeUnit.MILLISECONDS);
+    }
+
+    private static URI validatedEndpoint(URI endpoint) {
+        String scheme = endpoint.getScheme();
+        if (endpoint.getHost() == null || endpoint.getUserInfo() != null
+                || !("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
+            throw new IllegalArgumentException("collector endpoint must be an HTTP(S) URL without user-info");
+        }
+        if ("http".equalsIgnoreCase(scheme)) {
+            try {
+                if (!InetAddress.getByName(endpoint.getHost()).isLoopbackAddress()) {
+                    throw new IllegalArgumentException("cleartext HTTP is allowed only for loopback collector endpoints");
+                }
+            } catch (UnknownHostException e) {
+                throw new IllegalArgumentException("could not resolve collector endpoint host", e);
+            }
+        }
+        return endpoint;
     }
 
     private static ThreadFactory daemonThreadFactory() {
@@ -117,7 +143,8 @@ public final class HttpSpanExporter implements SpanExporter, AutoCloseable {
             httpClient.sendAsync(request, HttpResponse.BodyHandlers.discarding())
                     .whenComplete((response, error) -> {
                         if (error != null) {
-                            log.warn("failed to export {} span(s) to {}: {}", spans.size(), endpoint, error.toString());
+                            log.warn("failed to export {} span(s) to collector host {}: {}",
+                                    spans.size(), endpoint.getHost(), error.toString());
                         } else if (response.statusCode() >= 300) {
                             log.warn("collector rejected {} span(s): HTTP {}", spans.size(), response.statusCode());
                         }
