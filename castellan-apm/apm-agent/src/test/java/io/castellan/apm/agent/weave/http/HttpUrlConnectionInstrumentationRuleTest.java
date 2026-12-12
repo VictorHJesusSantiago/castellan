@@ -65,7 +65,7 @@ class HttpUrlConnectionInstrumentationRuleTest {
         assertThat(exporter.exported).hasSize(1);
         SpanData span = exporter.exported.get(0);
         assertThat(span.status()).isEqualTo(SpanStatus.ERROR);
-        assertThat(span.errorMessage()).contains("IllegalStateException").contains("connection refused");
+        assertThat(span.errorMessage()).isEqualTo("java.lang.IllegalStateException");
 
         Map<String, String> requestProperties = fieldValue(connection, "capturedRequestProperties", Map.class);
         assertThat(requestProperties).containsKey("traceparent");

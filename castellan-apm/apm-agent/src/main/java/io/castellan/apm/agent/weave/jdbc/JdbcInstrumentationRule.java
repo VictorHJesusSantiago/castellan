@@ -13,8 +13,9 @@ import org.objectweb.asm.Type;
  * Matches JDBC driver methods that take a SQL string as their first argument:
  * {@code Statement.execute(String)}/{@code executeQuery}/{@code executeUpdate}/{@code
  * executeLargeUpdate}, and {@code Connection.prepareStatement(String)}/{@code prepareCall(String)}
- * — the exact set the task brief calls out. Each woven call captures the SQL <em>text</em> as the
- * {@code db.statement} attribute.
+ * — the exact set the task brief calls out. Woven calls record only a generic JDBC operation name;
+ * SQL text is deliberately not copied into span attributes because it can contain literals and
+ * schema details.
  *
  * <h2>What is deliberately not captured, and why</h2>
  *
@@ -23,11 +24,9 @@ import org.objectweb.asm.Type;
  * boundary: bind values routinely carry PII (SSNs, emails, tokens) and sometimes literal secrets,
  * and a tracing pipeline is exactly the kind of system whose whole job is to fan that data out to
  * a third party (the collector) and retain it (in its store) far longer and far less carefully
- * than the original request handling ever did. Capturing the SQL <em>text</em> — the shape of the
- * query, with {@code ?} placeholders — gives essentially all of the operational value (which
- * query, how long it took, whether it errored) with none of that exposure. A real production APM
- * would need an explicit, opt-in, audited mechanism to ever capture parameter values; this project
- * does not build one.
+ * than the original request handling ever did. This project retains only the operation category,
+ * duration, and error status. Capturing query text or bind values would require an explicit,
+ * opt-in, audited mechanism; this project does not build one.
  *
  * <h2>Interface matching is direct-implements only</h2>
  *
@@ -78,7 +77,7 @@ public final class JdbcInstrumentationRule implements MethodInstrumentationRule 
         if (argumentTypes.length == 0 || !STRING_TYPE.equals(argumentTypes[0])) {
             return Optional.empty();
         }
-        return Optional.of(MethodWeavingPlan.jdbc("JDBC " + method.name(), 0));
+        return Optional.of(MethodWeavingPlan.jdbc("JDBC " + method.name()));
     }
 
     private static boolean isStaticOrAbstract(MethodProbe method) {
