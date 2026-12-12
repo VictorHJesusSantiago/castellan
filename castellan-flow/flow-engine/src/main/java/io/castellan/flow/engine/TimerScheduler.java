@@ -27,6 +27,8 @@ import java.util.concurrent.TimeUnit;
 public final class TimerScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(TimerScheduler.class);
+    private static final int MAX_TIMERS_PER_POLL = 10_000;
+    private static final int TIMER_PAGE_SIZE = 1_000;
 
     private final TimerRepository timers;
     private final ProcessEngine engine;
@@ -49,6 +51,9 @@ public final class TimerScheduler {
     public synchronized void start(Duration pollInterval) {
         if (task != null) {
             return;
+        }
+        if (pollInterval == null || pollInterval.isZero() || pollInterval.isNegative()) {
+            throw new IllegalArgumentException("pollInterval must be positive");
         }
         long millis = pollInterval.toMillis();
         task = executor.scheduleWithFixedDelay(this::pollSafely, 0, millis, TimeUnit.MILLISECONDS);
@@ -78,14 +83,30 @@ public final class TimerScheduler {
      * delivering one timer (e.g. its instance's pinned definition version was somehow removed) is
      * logged and skipped — it does not stop the rest of the batch from firing. */
     public int pollOnce() {
-        List<TimerRepository.DueTimer> due = timers.findDue(clock.instant());
         int fired = 0;
-        for (TimerRepository.DueTimer timer : due) {
-            try {
-                engine.deliverTimerSignal(timer.instanceId(), timer.tokenId());
-                fired++;
-            } catch (Exception e) {
-                log.warn("failed to deliver timer {} for instance {}", timer.tokenId(), timer.instanceId(), e);
+        int processed = 0;
+        String afterInstance = "";
+        String afterToken = "";
+        Instant now = clock.instant();
+        while (processed < MAX_TIMERS_PER_POLL) {
+            int pageLimit = Math.min(TIMER_PAGE_SIZE, MAX_TIMERS_PER_POLL - processed);
+            List<TimerRepository.DueTimer> due = timers.findDue(now, afterInstance, afterToken, pageLimit);
+            if (due.isEmpty()) {
+                break;
+            }
+            for (TimerRepository.DueTimer timer : due) {
+                afterInstance = timer.instanceId();
+                afterToken = timer.tokenId();
+                processed++;
+                try {
+                    engine.deliverTimerSignal(timer.instanceId(), timer.tokenId());
+                    fired++;
+                } catch (Exception e) {
+                    log.warn("failed to deliver timer {} for instance {}", timer.tokenId(), timer.instanceId(), e);
+                }
+            }
+            if (due.size() < pageLimit) {
+                break;
             }
         }
         return fired;

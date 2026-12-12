@@ -2,6 +2,7 @@ package io.castellan.ledger.api.config;
 
 import io.castellan.ledger.api.fraud.LiveNewAccountLargeTransferRule;
 import io.castellan.ledger.application.PostTransactionHandler;
+import io.castellan.ledger.application.AccountOperationLock;
 import io.castellan.ledger.application.fraud.FraudRuleEngine;
 import io.castellan.ledger.application.fraud.rules.LargeAmountRule;
 import io.castellan.ledger.application.fraud.rules.VelocityRule;
@@ -47,6 +48,11 @@ import java.util.List;
  */
 @Configuration
 public class LedgerBeanConfiguration {
+
+    @Bean
+    public AccountOperationLock accountOperationLock() {
+        return new AccountOperationLock();
+    }
 
     /** No overdraft/no-fraud reason to distrust the system clock in a real deployment; a fixed
      * {@link Clock} is only ever substituted in tests. */
@@ -142,9 +148,10 @@ public class LedgerBeanConfiguration {
     public PostTransactionHandler customerFacingPostTransactionHandler(
             EventStore eventStore, AccountRepository accountRepository, IdempotencyStore idempotencyStore,
             RecentActivityPort recentActivityPort, BalancePort balancePort,
-            @Qualifier("customerFacingFraudRuleEngine") FraudRuleEngine fraudRuleEngine, Clock clock) {
+            @Qualifier("customerFacingFraudRuleEngine") FraudRuleEngine fraudRuleEngine, Clock clock,
+            AccountOperationLock accountOperationLock) {
         return new PostTransactionHandler(eventStore, accountRepository, idempotencyStore, recentActivityPort,
-                balancePort, fraudRuleEngine, Duration.ofMinutes(10), clock);
+                balancePort, fraudRuleEngine, Duration.ofMinutes(10), clock, accountOperationLock);
     }
 
     /** {@link TransferSagaOrchestrator}'s own docs are explicit that its internal
@@ -156,9 +163,10 @@ public class LedgerBeanConfiguration {
     @Bean
     public PostTransactionHandler internalPostTransactionHandler(
             EventStore eventStore, AccountRepository accountRepository, IdempotencyStore idempotencyStore,
-            RecentActivityPort recentActivityPort, BalancePort balancePort, Clock clock) {
+            RecentActivityPort recentActivityPort, BalancePort balancePort, Clock clock,
+            AccountOperationLock accountOperationLock) {
         return new PostTransactionHandler(eventStore, accountRepository, idempotencyStore, recentActivityPort,
-                balancePort, new FraudRuleEngine(List.of()), Duration.ofMinutes(10), clock);
+                balancePort, new FraudRuleEngine(List.of()), Duration.ofMinutes(10), clock, accountOperationLock);
     }
 
     @Bean

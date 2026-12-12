@@ -12,6 +12,8 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * The orchestration facade tying persistence ({@link ProcessDefinitionRepository}, {@link
@@ -38,13 +40,21 @@ public final class ProcessEngine {
     private final TimerRepository timers;
     private final ProcessInterpreter interpreter;
     private final Clock clock;
+    private final TransactionTemplate transactionTemplate;
 
     public ProcessEngine(ProcessDefinitionRepository definitions, ProcessInstanceRepository instances,
                           TimerRepository timers, ServiceTaskHandler serviceTaskHandler, Clock clock) {
+        this(definitions, instances, timers, serviceTaskHandler, null, clock);
+    }
+
+    public ProcessEngine(ProcessDefinitionRepository definitions, ProcessInstanceRepository instances,
+                          TimerRepository timers, ServiceTaskHandler serviceTaskHandler,
+                          TransactionTemplate transactionTemplate, Clock clock) {
         this.definitions = definitions;
         this.instances = instances;
         this.timers = timers;
         this.clock = clock;
+        this.transactionTemplate = transactionTemplate;
         this.interpreter = new ProcessInterpreter(serviceTaskHandler, clock);
     }
 
@@ -74,9 +84,11 @@ public final class ProcessEngine {
         Instant now = clock.instant();
         ProcessInstanceRecord record = new ProcessInstanceRecord(newInstanceId(), definition.processId(),
                 definition.version(), statusOf(state), state, now, now);
-        instances.insert(record);
-        timers.replaceForInstance(record.id(), state.tokens());
-        return record;
+        return inTransaction(() -> {
+            instances.insert(record);
+            timers.replaceForInstance(record.id(), state.tokens());
+            return record;
+        });
     }
 
     public ProcessInstanceRecord getInstance(String instanceId) {
@@ -96,22 +108,35 @@ public final class ProcessEngine {
     }
 
     public ProcessInstanceRecord compensate(String instanceId, String activityId) {
-        ProcessInstanceRecord record = getInstance(instanceId);
-        Process process = resolvePinnedProcess(record);
-        ProcessState newState = interpreter.compensate(process, record.state(), activityId);
-        return persist(record, newState);
+        return inTransaction(() -> {
+            ProcessInstanceRecord record = requireInstanceForUpdate(instanceId);
+            Process process = resolvePinnedProcess(record);
+            ProcessState newState = interpreter.compensate(process, record.state(), activityId);
+            return persist(record, newState);
+        });
     }
 
     private ProcessInstanceRecord resume(String instanceId, java.util.function.Function<ProcessInstanceRecord, Signal> signalOf) {
-        ProcessInstanceRecord record = getInstance(instanceId);
-        Process process = resolvePinnedProcess(record);
-        ProcessState newState;
-        try {
-            newState = interpreter.resume(process, record.state(), signalOf.apply(record));
-        } catch (BpmnExecutionException e) {
-            throw new BpmnExecutionException("instance " + instanceId + ": " + e.getMessage());
-        }
-        return persist(record, newState);
+        return inTransaction(() -> {
+            ProcessInstanceRecord record = requireInstanceForUpdate(instanceId);
+            Process process = resolvePinnedProcess(record);
+            ProcessState newState;
+            try {
+                newState = interpreter.resume(process, record.state(), signalOf.apply(record));
+            } catch (BpmnExecutionException e) {
+                throw new BpmnExecutionException("instance " + instanceId + ": " + e.getMessage());
+            }
+            return persist(record, newState);
+        });
+    }
+
+    private ProcessInstanceRecord requireInstanceForUpdate(String instanceId) {
+        return (transactionTemplate == null ? instances.find(instanceId) : instances.findForUpdate(instanceId))
+                .orElseThrow(() -> new NoSuchProcessInstanceException(instanceId));
+    }
+
+    private <T> T inTransaction(Supplier<T> work) {
+        return transactionTemplate == null ? work.get() : transactionTemplate.execute(status -> work.get());
     }
 
     private Process resolvePinnedProcess(ProcessInstanceRecord record) {

@@ -63,6 +63,8 @@ import java.util.UUID;
  */
 public final class ProcessInterpreter {
 
+    private static final int MAX_TRANSITIONS_PER_RUN = 10_000;
+
     private final ServiceTaskHandler serviceTaskHandler;
     private final Clock clock;
 
@@ -180,7 +182,11 @@ public final class ProcessInterpreter {
 
     private ProcessState run(Process process, ProcessState state, Deque<ActiveToken> queue) {
         RunCtx ctx = new RunCtx(state);
+        int transitions = 0;
         while (!queue.isEmpty()) {
+            if (++transitions > MAX_TRANSITIONS_PER_RUN) {
+                throw new BpmnExecutionException("process exceeded the per-run transition limit");
+            }
             ActiveToken at = queue.poll();
             if (at.resumedCompletion()) {
                 ctx.completedActivityIds.add(at.nodeId());

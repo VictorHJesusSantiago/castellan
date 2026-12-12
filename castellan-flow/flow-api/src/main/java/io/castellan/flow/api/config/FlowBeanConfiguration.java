@@ -9,6 +9,8 @@ import io.castellan.flow.engine.TimerRepository;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 
@@ -51,7 +53,9 @@ public class FlowBeanConfiguration {
 
     @Bean
     public ProcessEngine processEngine(ProcessDefinitionRepository definitions, ProcessInstanceRepository instances,
-                                        TimerRepository timers, RuleServiceTaskHandler handler, Clock clock) {
-        return new ProcessEngine(definitions, instances, timers, handler, clock);
+                                        TimerRepository timers, RuleServiceTaskHandler handler, Clock clock,
+                                        PlatformTransactionManager transactionManager) {
+        return new ProcessEngine(definitions, instances, timers, handler,
+                new TransactionTemplate(transactionManager), clock);
     }
 }

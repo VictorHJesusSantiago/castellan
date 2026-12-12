@@ -42,8 +42,18 @@ public final class TimerRepository {
     }
 
     public List<DueTimer> findDue(Instant now) {
-        return jdbc.query("SELECT instance_id, token_id FROM timers WHERE due_at <= ? ORDER BY due_at",
-                TimerRepository::map, Timestamp.from(now));
+        return findDue(now, "", "", 1_000);
+    }
+
+    /** Keyset-paged due timers; a failed delivery cannot pin the first page and starve later rows. */
+    public List<DueTimer> findDue(Instant now, String afterInstanceId, String afterTokenId, int limit) {
+        if (limit < 1 || limit > 1_000) {
+            throw new IllegalArgumentException("timer page limit must be between 1 and 1000");
+        }
+        return jdbc.query("SELECT instance_id, token_id FROM timers "
+                        + "WHERE due_at <= ? AND (instance_id > ? OR (instance_id = ? AND token_id > ?)) "
+                        + "ORDER BY instance_id, token_id LIMIT ?",
+                TimerRepository::map, Timestamp.from(now), afterInstanceId, afterInstanceId, afterTokenId, limit);
     }
 
     private static DueTimer map(ResultSet rs, int rowNum) throws SQLException {

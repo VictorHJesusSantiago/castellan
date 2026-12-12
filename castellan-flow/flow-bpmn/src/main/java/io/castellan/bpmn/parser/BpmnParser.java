@@ -22,6 +22,9 @@ import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
 import java.io.ByteArrayInputStream;
+import java.io.FilterInputStream;
+import java.io.FilterReader;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
@@ -54,17 +57,18 @@ import java.util.List;
 public final class BpmnParser {
 
     private static final String NS = "http://www.omg.org/spec/BPMN/20100524/MODEL";
+    private static final int MAX_XML_BYTES = 1_000_000;
 
     public Process parse(String xml) {
+        if (xml == null || xml.length() > MAX_XML_BYTES) {
+            throw new BpmnParseException("BPMN XML must be at most 1000000 characters");
+        }
         return parse(new ByteArrayInputStream(xml.getBytes(StandardCharsets.UTF_8)));
     }
 
     public Process parse(InputStream input) {
-        XMLInputFactory factory = XMLInputFactory.newInstance();
-        factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
-        factory.setProperty("javax.xml.stream.isSupportingExternalEntities", false);
         try {
-            XMLStreamReader reader = factory.createXMLStreamReader(input);
+            XMLStreamReader reader = secureFactory().createXMLStreamReader(new BoundedInputStream(input));
             try {
                 return parseDocument(reader);
             } finally {
@@ -76,10 +80,8 @@ public final class BpmnParser {
     }
 
     public Process parse(Reader reader) {
-        XMLInputFactory factory = XMLInputFactory.newInstance();
-        factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
         try {
-            XMLStreamReader xmlReader = factory.createXMLStreamReader(reader);
+            XMLStreamReader xmlReader = secureFactory().createXMLStreamReader(new BoundedReader(reader));
             try {
                 return parseDocument(xmlReader);
             } finally {
@@ -87,6 +89,72 @@ public final class BpmnParser {
             }
         } catch (XMLStreamException e) {
             throw new BpmnParseException("malformed BPMN XML: " + e.getMessage(), e);
+        }
+    }
+
+    private static XMLInputFactory secureFactory() {
+        XMLInputFactory factory = XMLInputFactory.newFactory();
+        factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+        factory.setProperty("javax.xml.stream.isSupportingExternalEntities", false);
+        factory.setXMLResolver((publicID, systemID, baseURI, namespace) -> new ByteArrayInputStream(new byte[0]));
+        return factory;
+    }
+
+    private static final class BoundedInputStream extends FilterInputStream {
+        private int consumed;
+
+        BoundedInputStream(InputStream input) {
+            super(input);
+        }
+
+        @Override
+        public int read() throws IOException {
+            int value = super.read();
+            if (value >= 0 && ++consumed > MAX_XML_BYTES) {
+                throw new IOException("BPMN XML exceeds the configured size limit");
+            }
+            return value;
+        }
+
+        @Override
+        public int read(byte[] bytes, int offset, int length) throws IOException {
+            int read = super.read(bytes, offset, Math.min(length, MAX_XML_BYTES - consumed + 1));
+            if (read > 0) {
+                consumed += read;
+                if (consumed > MAX_XML_BYTES) {
+                    throw new IOException("BPMN XML exceeds the configured size limit");
+                }
+            }
+            return read;
+        }
+    }
+
+    private static final class BoundedReader extends FilterReader {
+        private int consumed;
+
+        BoundedReader(Reader reader) {
+            super(reader);
+        }
+
+        @Override
+        public int read() throws IOException {
+            int value = super.read();
+            if (value >= 0 && ++consumed > MAX_XML_BYTES) {
+                throw new IOException("BPMN XML exceeds the configured size limit");
+            }
+            return value;
+        }
+
+        @Override
+        public int read(char[] chars, int offset, int length) throws IOException {
+            int read = super.read(chars, offset, Math.min(length, MAX_XML_BYTES - consumed + 1));
+            if (read > 0) {
+                consumed += read;
+                if (consumed > MAX_XML_BYTES) {
+                    throw new IOException("BPMN XML exceeds the configured size limit");
+                }
+            }
+            return read;
         }
     }
 

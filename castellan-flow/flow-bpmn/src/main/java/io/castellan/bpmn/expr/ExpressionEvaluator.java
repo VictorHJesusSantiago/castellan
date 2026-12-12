@@ -34,11 +34,18 @@ import java.util.Map;
  */
 public final class ExpressionEvaluator {
 
+    private static final int MAX_EXPRESSION_LENGTH = 2_048;
+    private static final int MAX_TOKENS = 256;
+    private static final int MAX_NESTING = 64;
+
     private ExpressionEvaluator() {
     }
 
     public static Object evaluate(String expression, Map<String, Object> variables) {
         String source = strip(expression);
+        if (source.length() > MAX_EXPRESSION_LENGTH) {
+            throw new ExpressionSyntaxException("expression exceeds the 2048-character limit");
+        }
         Parser parser = new Parser(new Lexer(source).tokenize());
         Object result = parser.parseExpression(variables);
         parser.expectEnd();
@@ -85,6 +92,9 @@ public final class ExpressionEvaluator {
             List<Token> tokens = new java.util.ArrayList<>();
             Token t;
             while ((t = next()).type() != TokenType.EOF) {
+                if (tokens.size() >= MAX_TOKENS) {
+                    throw new ExpressionSyntaxException("expression exceeds the 256-token limit");
+                }
                 tokens.add(t);
             }
             tokens.add(t);
@@ -141,6 +151,7 @@ public final class ExpressionEvaluator {
     private static final class Parser {
         private final List<Token> tokens;
         private int index = 0;
+        private int nesting;
 
         Parser(List<Token> tokens) {
             this.tokens = tokens;
@@ -179,7 +190,12 @@ public final class ExpressionEvaluator {
         private Object notExpr(Map<String, Object> vars) {
             if (isOp("!") || isWord("not")) {
                 advance();
-                return !truthy(notExpr(vars));
+                enterNested();
+                try {
+                    return !truthy(notExpr(vars));
+                } finally {
+                    nesting--;
+                }
             }
             return comparison(vars);
         }
@@ -217,7 +233,12 @@ public final class ExpressionEvaluator {
         private Object unary(Map<String, Object> vars) {
             if (isOp("-")) {
                 advance();
-                return -asNumber(unary(vars));
+                enterNested();
+                try {
+                    return -asNumber(unary(vars));
+                } finally {
+                    nesting--;
+                }
             }
             return primary(vars);
         }
@@ -244,12 +265,17 @@ public final class ExpressionEvaluator {
                 case OP -> {
                     if (t.text().equals("(")) {
                         advance();
-                        Object value = orExpr(vars);
-                        if (!isOp(")")) {
-                            throw new ExpressionSyntaxException("expected ')'");
+                        enterNested();
+                        try {
+                            Object value = orExpr(vars);
+                            if (!isOp(")")) {
+                                throw new ExpressionSyntaxException("expected ')'");
+                            }
+                            advance();
+                            return value;
+                        } finally {
+                            nesting--;
                         }
-                        advance();
-                        return value;
                     }
                     throw new ExpressionSyntaxException("unexpected token: " + t.text());
                 }
@@ -305,6 +331,13 @@ public final class ExpressionEvaluator {
 
         private Token advance() {
             return tokens.get(index++);
+        }
+
+        private void enterNested() {
+            if (++nesting > MAX_NESTING) {
+                nesting--;
+                throw new ExpressionSyntaxException("expression nesting exceeds the 64-level limit");
+            }
         }
     }
 }
