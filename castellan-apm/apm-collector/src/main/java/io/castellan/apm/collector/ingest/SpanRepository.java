@@ -81,7 +81,7 @@ public class SpanRepository {
     }
 
     public List<SpanData> findByTraceId(String traceId) {
-        return jdbc.query("SELECT " + SELECT_COLUMNS + " FROM spans WHERE trace_id = ?", rowMapper, traceId);
+        return jdbc.query("SELECT " + SELECT_COLUMNS + " FROM spans WHERE trace_id = ? LIMIT 10000", rowMapper, traceId);
     }
 
     /** Every span durations recorded for {@code operationName}, most recent first, capped at

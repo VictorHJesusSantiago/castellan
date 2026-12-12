@@ -23,7 +23,7 @@ public class TraceController {
      * knowing a trace id. */
     @GetMapping("/traces")
     public List<SpanRepository.TraceSummary> recent(@RequestParam(defaultValue = "20") int limit) {
-        return repository.findRecentTraceSummaries(limit);
+        return repository.findRecentTraceSummaries(Math.max(1, Math.min(limit, 100)));
     }
 
     @GetMapping("/traces/{traceId}")

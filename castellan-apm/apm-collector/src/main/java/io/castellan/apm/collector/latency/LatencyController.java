@@ -16,6 +16,6 @@ public class LatencyController {
 
     @GetMapping("/operations/{name}/latency")
     public LatencyPercentiles latency(@PathVariable String name, @RequestParam(defaultValue = "1000") int sampleLimit) {
-        return service.forOperation(name, sampleLimit);
+        return service.forOperation(name, Math.max(1, Math.min(sampleLimit, 1_000)));
     }
 }
