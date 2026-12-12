@@ -495,6 +495,12 @@ state, only ever a projection computed from events. `ledger-api` is the Spring B
 | `ledger-application` | `TransferSagaOrchestrator` | reserve → capture-or-fail → compensate, backed by its own event stream |
 | `ledger-infrastructure` | `OutboxRelay` | Standard outbox pattern: same-transaction write, independently retryable relay |
 | `ledger-api` | `TenantResolvingFilter` | Rejects any request lacking a valid `X-Tenant-Id` UUID |
+| `ledger-api` | `AuditController` | Legacy audit route keeps an array for up to 200 source events; `/audit/accounts/{id}/pages` returns bounded pages with separate account/tenant cursors |
+
+For new audit clients, call `/audit/accounts/{id}/pages` and advance both returned cursors. The
+legacy `/audit/accounts/{id}` route keeps its array response for histories up to 200 source events;
+larger histories return HTTP 413 and direct clients to the paged route. This preserves existing
+small-history clients while they migrate without materializing unbounded event streams.
 
 ---
 
@@ -793,20 +799,20 @@ flowchart TD
 | 🌳 **Consensus safety** | `RaftNode.advanceCommitIndexIfPossible` only commits based on a current-term majority | Prevents the classic Raft bug of silently committing a stale prior-term entry |
 | 🧾 **Optimistic concurrency (ledger)** | `expectedVersion` check on every event append | A racing writer gets `ConcurrencyConflictException`, never a silently lost update |
 | 🗄️ **CRC-verified log recovery** | `Segment.openOrCreate` re-validates CRC32C on open | A torn trailing write is truncated, not silently trusted |
+| 🏠 **Loopback-only API defaults** | Collector, flow API, and ledger API bind to `127.0.0.1` unless `CASTELLAN_BIND_ADDRESS` is set | Unauthenticated demo endpoints are not exposed to the network by default |
 
 ### Known Security Limitations
 
 > [!WARNING]
-> These are inherent to the current design and stated in the modules' own javadoc; they should be
-> understood before any component here is reused outside a learning/demo context.
+> The APIs and broker protocol do not provide built-in authentication. Their default bind is
+> loopback-only; configure an authenticated, TLS-protected gateway before exposing them remotely.
 
 | Limitation | Risk | Mitigation path |
 |------------|------|-----------------|
-| 🌐 **No authentication on collector ingestion** | `POST /spans` accepts any caller | Add an API-key or mTLS check in front of `SpanIngestController` |
-| 🌐 **No authentication on the broker's client protocol** | Any TCP client that speaks the framing can produce/consume | Add SASL-style handshake to `broker-protocol` |
-| 🔓 **Span payloads travel unencrypted by default** | `HttpSpanExporter` uses plain HTTP unless the `collectorUrl` itself is `https://` | Deploy behind TLS termination or configure an `https://` collector URL |
-| 🧬 **No `service.name` in the tracing model** | A malicious span batch can claim to belong to any operation name | Not a security control gap by omission, but a stated modeling scope cut in `SpanKind`/`ServiceMapService` |
-| 🕳️ **`X-Tenant-Id` is a raw client-supplied header** | A caller could still forge another tenant's UUID absent an authentication layer | Layer real authentication (e.g. OAuth2/JWT) in front of `TenantResolvingFilter`, which only validates format and presence |
+| 🌐 **No authentication on collector ingestion** | `POST /spans` accepts any caller that reaches the loopback-bound port | Keep it local or place API-key/mTLS authentication at a TLS gateway before remote exposure |
+| 🌐 **No authentication on the broker protocol** | Any TCP client that reaches the listener can produce/consume; non-loopback node addresses require the explicit `--allow-insecure-network` option | Keep all nodes loopback-bound, or add authenticated TLS before enabling remote traffic |
+| 🔓 **Remote span transport requires TLS** | `HttpSpanExporter` permits cleartext HTTP only for loopback collector URLs | Configure an `https://` collector endpoint for remote export |
+| 🕳️ **`X-Tenant-Id` is a raw client-supplied header** | A caller can forge another tenant UUID if the API is reachable without authentication | Keep the API local or authenticate callers at a trusted gateway before `TenantResolvingFilter` |
 | 📛 **`GroupCoordinator` membership is not Raft-replicated** | A split-brain during a coordinator failover could briefly assign the same partition twice | Documented, deliberate tradeoff — members simply rejoin the new leader |
 
 ---
@@ -874,6 +880,10 @@ java -jar castellan-broker/broker-server/target/broker-server-*.jar \
   --node-id n0 --data-dir /tmp/n0 \
   --cluster n0@127.0.0.1:9100:9101,n1@127.0.0.1:9200:9201,n2@127.0.0.1:9300:9301
 ```
+
+The three HTTP APIs also bind to loopback by default. Set `CASTELLAN_BIND_ADDRESS` only when a
+trusted gateway handles authentication and TLS. The broker has no wire authentication or TLS;
+`--allow-insecure-network` only permits non-loopback node addresses and does not secure the traffic.
 
 ### Maven Targets
 
@@ -1051,7 +1061,7 @@ curl -s localhost:8081/service-map | jq .
 | 🧩 **JSON rule sets support one pattern only** | A join predicate has no textual form; joined rule sets must use `flow-rules`' typed builder directly | ➕ Intentional, documented in `JsonRuleDefinition`, see ADR 0005 |
 | 🗳️ **No Raft cluster membership changes** | No joint consensus (§6); cluster membership is static for its lifetime | ➕ Intentional, documented in `broker-raft`, see ADR 0002 |
 | 🧊 **No Raft log snapshotting** | The consensus log is retained in full, not compacted via snapshot (§7) | ➕ Intentional, distinct from `broker-storage`'s separate data-log compaction |
-| 🔐 **No authentication on collector ingestion or broker protocol** | Any caller that reaches the port can post spans or produce/consume | ⚠️ Open |
+| 🔐 **No built-in API or broker authentication** | Collector, ledger, and flow bind to loopback by default; a remote broker bind requires `--allow-insecure-network` | ⚠️ Add authentication and TLS before remote exposure |
 | 🧬 **`apm-agent` release packaging is unminified/unobfuscated** | The shaded jar ships readable bytecode | ➕ Intentional for a diagnostic tool |
 | 📐 **`flow-engine` re-parses BPMN XML on every resume** | No cached parsed graph, deliberate simplicity choice over cache-invalidation complexity | ➕ Intentional, documented in `ProcessEngine` |
 | 🧵 **Fixed set of instrumentation targets** | Only JDBC, `HttpURLConnection`, and Spring MVC are woven | ⚠️ Open |

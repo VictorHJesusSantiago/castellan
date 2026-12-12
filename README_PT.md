@@ -496,6 +496,11 @@ agregado, sempre apenas uma projeção calculada a partir de eventos. `ledger-ap
 | `ledger-application` | `TransferSagaOrchestrator` | reservar → capturar-ou-falhar → compensar, apoiado por seu próprio stream de eventos |
 | `ledger-infrastructure` | `OutboxRelay` | Padrão outbox padrão: escrita na mesma transação, relay retentável de forma independente |
 | `ledger-api` | `TenantResolvingFilter` | Rejeita qualquer requisição sem um UUID `X-Tenant-Id` válido |
+| `ledger-api` | `AuditController` | Rota antiga mantém lista até 200 eventos; `/audit/accounts/{id}/pages` retorna páginas limitadas com cursores separados para conta e tenant |
+
+Novos clientes de auditoria devem chamar `/audit/accounts/{id}/pages` e avançar os dois cursores
+retornados. A rota antiga `/audit/accounts/{id}` preserva o formato de lista para históricos de até
+200 eventos de origem; acima desse limite retorna HTTP 413 e direciona à rota paginada.
 
 ---
 
@@ -794,20 +799,20 @@ flowchart TD
 | 🌳 **Segurança de consenso** | `RaftNode.advanceCommitIndexIfPossible` só confirma com base em uma maioria do termo atual | Previne o bug clássico do Raft de confirmar silenciosamente uma entrada obsoleta de um termo anterior |
 | 🧾 **Concorrência otimista (ledger)** | Verificação de `expectedVersion` em toda anexação de evento | Um escritor concorrente recebe `ConcurrencyConflictException`, nunca uma atualização perdida silenciosamente |
 | 🗄️ **Recuperação de log verificada por CRC** | `Segment.openOrCreate` revalida CRC32C ao abrir | Uma escrita final incompleta é truncada, não confiada silenciosamente |
+| 🏠 **APIs com bind em loopback por padrão** | Collector, flow API e ledger API usam `127.0.0.1`, salvo configuração de `CASTELLAN_BIND_ADDRESS` | Endpoints de demonstração sem autenticação não ficam expostos à rede por padrão |
 
 ### Limitações de Segurança Conhecidas
 
 > [!WARNING]
-> Estas são inerentes ao design atual e declaradas no próprio javadoc dos módulos; devem ser
-> compreendidas antes de qualquer componente aqui ser reutilizado fora de um contexto de aprendizado/demo.
+> As APIs e o protocolo do broker não incluem autenticação. O bind padrão é loopback; antes de
+> expor qualquer serviço remotamente, configure um gateway com autenticação e TLS.
 
 | Limitação | Risco | Caminho de mitigação |
 |------------|------|-----------------|
-| 🌐 **Sem autenticação na ingestão do coletor** | `POST /spans` aceita qualquer chamador | Adicionar uma verificação de chave de API ou mTLS na frente do `SpanIngestController` |
-| 🌐 **Sem autenticação no protocolo de cliente do broker** | Qualquer cliente TCP que fale o framing pode produzir/consumir | Adicionar handshake estilo SASL ao `broker-protocol` |
-| 🔓 **Payloads de span trafegam sem criptografia por padrão** | `HttpSpanExporter` usa HTTP puro a menos que a própria `collectorUrl` seja `https://` | Implantar atrás de terminação TLS ou configurar uma URL de coletor `https://` |
-| 🧬 **Sem `service.name` no modelo de tracing** | Um lote de spans malicioso pode alegar pertencer a qualquer nome de operação | Não é uma lacuna de controle de segurança por omissão, mas um corte de escopo de modelagem declarado em `SpanKind`/`ServiceMapService` |
-| 🕳️ **`X-Tenant-Id` é um header bruto fornecido pelo cliente** | Um chamador ainda poderia forjar o UUID de outro tenant na ausência de uma camada de autenticação | Adicionar autenticação real (ex. OAuth2/JWT) na frente do `TenantResolvingFilter`, que só valida formato e presença |
+| 🌐 **Sem autenticação na ingestão do coletor** | `POST /spans` aceita quem alcançar a porta ligada ao loopback | Manter local ou exigir API-key/mTLS em gateway TLS antes de expor remotamente |
+| 🌐 **Sem autenticação no protocolo do broker** | Quem alcançar o listener pode produzir/consumir; endereços não-loopback exigem `--allow-insecure-network` | Manter nós em loopback ou adicionar TLS autenticado antes de habilitar tráfego remoto |
+| 🔓 **Transporte remoto de spans exige TLS** | `HttpSpanExporter` permite HTTP sem criptografia somente para collector em loopback | Configurar URL `https://` para exportação remota |
+| 🕳️ **`X-Tenant-Id` é um header fornecido pelo cliente** | Um chamador pode forjar o UUID de outro tenant se alcançar a API sem autenticação | Manter a API local ou autenticar em gateway antes do `TenantResolvingFilter` |
 | 📛 **A associação do `GroupCoordinator` não é replicada via Raft** | Um split-brain durante um failover de coordinator poderia brevemente atribuir a mesma partição duas vezes | Tradeoff documentado e deliberado — os membros simplesmente rejoin no novo líder |
 
 ---
@@ -1053,7 +1058,7 @@ curl -s localhost:8081/service-map | jq .
 | 🧩 **Conjuntos de regras JSON suportam apenas um padrão** | Um predicado de join não tem forma textual; conjuntos de regras com join devem usar o builder tipado do `flow-rules` diretamente | ➕ Intencional, documentado em `JsonRuleDefinition`, ver ADR 0005 |
 | 🗳️ **Sem mudanças de associação de cluster Raft** | Nenhum consenso conjunto (§6); a associação do cluster é estática durante seu tempo de vida | ➕ Intencional, documentado em `broker-raft`, ver ADR 0002 |
 | 🧊 **Sem snapshotting de log Raft** | O log de consenso é retido por completo, não compactado via snapshot (§7) | ➕ Intencional, distinto da compactação separada do log de dados do `broker-storage` |
-| 🔐 **Sem autenticação na ingestão do coletor ou no protocolo do broker** | Qualquer chamador que alcance a porta pode postar spans ou produzir/consumir | ⚠️ Aberto |
+| 🔐 **Sem autenticação própria nas APIs ou no broker** | Collector, ledger e flow usam loopback por padrão; bind remoto do broker exige `--allow-insecure-network` | ⚠️ Adicionar autenticação e TLS antes de exposição remota |
 | 🧬 **Empacotamento de release do `apm-agent` não é minificado/ofuscado** | O jar sombreado contém bytecode legível | ➕ Intencional para uma ferramenta de diagnóstico |
 | 📐 **`flow-engine` reanalisa o XML BPMN a cada retomada** | Nenhum grafo analisado em cache, escolha deliberada de simplicidade sobre a complexidade de invalidação de cache | ➕ Intencional, documentado em `ProcessEngine` |
 | 🧵 **Conjunto fixo de alvos de instrumentação** | Apenas JDBC, `HttpURLConnection` e Spring MVC são tecidos | ⚠️ Aberto |
