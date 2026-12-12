@@ -47,6 +47,9 @@ import java.util.Set;
  */
 public final class RaftNode {
 
+    private static final int MAX_APPEND_ENTRIES_COUNT = 100;
+    private static final long MAX_APPEND_ENTRIES_BYTES = 9L * 1024 * 1024;
+
     private final ClusterConfig config;
     private final RaftLog log;
     private final PersistentState persistentState;
@@ -377,7 +380,19 @@ public final class RaftNode {
         long ni = nextIndex.getOrDefault(peer, log.lastIndex() + 1);
         long prevLogIndex = ni - 1;
         long prevLogTerm = log.term(prevLogIndex);
-        List<LogEntry> entries = log.entriesFrom(ni);
+        List<LogEntry> entries = new ArrayList<>();
+        long encodedBytes = 0;
+        for (LogEntry entry : log.entriesFrom(ni, MAX_APPEND_ENTRIES_COUNT)) {
+            long entryBytes = 20L + entry.command().length;
+            if (!entries.isEmpty() && encodedBytes + entryBytes > MAX_APPEND_ENTRIES_BYTES) {
+                break;
+            }
+            entries.add(entry);
+            encodedBytes += entryBytes;
+            if (encodedBytes >= MAX_APPEND_ENTRIES_BYTES) {
+                break;
+            }
+        }
         return new AppendEntriesRequest(currentTerm(), config.selfId(), prevLogIndex, prevLogTerm, entries, commitIndex);
     }
 }

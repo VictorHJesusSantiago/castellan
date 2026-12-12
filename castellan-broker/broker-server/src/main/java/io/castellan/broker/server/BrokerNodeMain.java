@@ -55,6 +55,9 @@ public final class BrokerNodeMain implements Callable<Integer> {
     @Option(names = "--session-sweep-interval-ms", defaultValue = "500")
     private long sessionSweepIntervalMs;
 
+    @Option(names = "--allow-insecure-network", description = "Allow non-loopback binds without wire authentication/TLS.")
+    private boolean allowInsecureNetwork;
+
     public static void main(String[] args) {
         System.exit(new CommandLine(new BrokerNodeMain()).execute(args));
     }
@@ -64,7 +67,7 @@ public final class BrokerNodeMain implements Callable<Integer> {
         List<NodeAddress> nodes = cluster.stream().map(NodeAddress::parse).toList();
         NodeConfig config = new NodeConfig(nodeId, nodes, dataDir, defaultPartitions,
                 64L * 1024 * 1024, electionTimeoutMinMs, electionTimeoutMaxMs,
-                heartbeatIntervalMs, requestTimeoutMs, sessionSweepIntervalMs);
+                heartbeatIntervalMs, requestTimeoutMs, sessionSweepIntervalMs, allowInsecureNetwork);
 
         BrokerServer server = new BrokerServer(config);
         server.start();

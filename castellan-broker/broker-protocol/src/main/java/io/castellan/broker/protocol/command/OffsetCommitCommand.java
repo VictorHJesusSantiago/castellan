@@ -8,4 +8,14 @@ public record OffsetCommitCommand(
         int partition,
         long offset
 ) implements BrokerCommand {
+
+    public OffsetCommitCommand {
+        if (groupId == null || groupId.isBlank() || groupId.length() > 249) {
+            throw new IllegalArgumentException("groupId must contain 1-249 characters");
+        }
+        new io.castellan.broker.protocol.client.TopicPartition(topic, partition);
+        if (offset < 0) {
+            throw new IllegalArgumentException("offset must not be negative");
+        }
+    }
 }

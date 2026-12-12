@@ -31,6 +31,15 @@ public interface RaftLog {
      */
     List<LogEntry> entriesFrom(long fromIndexInclusive);
 
+    /** Bounded replication page. Implementations backed by disk should read only this window. */
+    default List<LogEntry> entriesFrom(long fromIndexInclusive, int maxEntries) {
+        if (maxEntries < 1) {
+            return List.of();
+        }
+        List<LogEntry> all = entriesFrom(fromIndexInclusive);
+        return all.size() <= maxEntries ? all : List.copyOf(all.subList(0, maxEntries));
+    }
+
     /**
      * Appends {@code entry} at the end of the log. The caller ({@link RaftNode}) is responsible for
      * ensuring {@code entry.index() == lastIndex() + 1} — this is an invariant of correct Raft

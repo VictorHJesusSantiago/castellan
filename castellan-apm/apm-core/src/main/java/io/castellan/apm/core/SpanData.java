@@ -32,6 +32,37 @@ public record SpanData(
         Map<String, String> attributes) {
 
     public SpanData {
+        requireText(traceId, "traceId", 128);
+        requireText(spanId, "spanId", 128);
+        if (parentSpanId != null) {
+            requireText(parentSpanId, "parentSpanId", 128);
+        }
+        requireText(name, "name", 256);
+        if (kind == null || status == null) {
+            throw new IllegalArgumentException("span kind and status are required");
+        }
+        if (durationNanos < 0 || endEpochMillis < startEpochMillis) {
+            throw new IllegalArgumentException("span duration and timestamps are invalid");
+        }
+        // Accept only a qualified exception class name from remote ingestion, never an arbitrary
+        // message. Stack traces are omitted because they can contain personal or secret data.
+        if (errorMessage != null && !errorMessage.matches("[A-Za-z_$][A-Za-z0-9_.$]{0,254}")) {
+            errorMessage = null;
+        }
+        errorStackTrace = null;
+        if (attributes == null || attributes.size() > 100) {
+            throw new IllegalArgumentException("a span may contain at most 100 attributes");
+        }
+        attributes.forEach((key, value) -> {
+            requireText(key, "attribute key", 128);
+            requireText(value, "attribute value", 2_048);
+        });
         attributes = Map.copyOf(attributes);
+    }
+
+    private static void requireText(String value, String field, int maxLength) {
+        if (value == null || value.isBlank() || value.length() > maxLength) {
+            throw new IllegalArgumentException(field + " must contain 1-" + maxLength + " characters");
+        }
     }
 }

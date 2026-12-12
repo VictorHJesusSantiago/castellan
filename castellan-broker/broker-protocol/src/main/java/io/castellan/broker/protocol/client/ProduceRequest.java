@@ -16,4 +16,15 @@ public record ProduceRequest(
         byte[] key,
         byte[] value
 ) implements ClientMessage {
+
+    public ProduceRequest {
+        new TopicPartition(topic, partition);
+        if ((key != null && key.length > 3 * 1024 * 1024)
+                || (value != null && value.length > 3 * 1024 * 1024)) {
+            throw new IllegalArgumentException("record key and value must each be at most 3 MiB");
+        }
+        if (producerId < -1 || (producerId >= 0 && sequence < 0)) {
+            throw new IllegalArgumentException("invalid idempotent producer identity or sequence");
+        }
+    }
 }
