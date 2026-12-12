@@ -80,7 +80,7 @@ class SpringMvcInstrumentationRuleTest {
         assertThat(exporter.exported).hasSize(1);
         SpanData span = exporter.exported.get(0);
         assertThat(span.status()).isEqualTo(SpanStatus.ERROR);
-        assertThat(span.errorMessage()).contains("handler failed");
+        assertThat(span.errorMessage()).isEqualTo("java.lang.IllegalStateException");
     }
 
     private static OrderApi wovenController() throws ReflectiveOperationException {

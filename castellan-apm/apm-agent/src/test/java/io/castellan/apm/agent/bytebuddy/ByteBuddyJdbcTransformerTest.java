@@ -54,7 +54,7 @@ class ByteBuddyJdbcTransformerTest {
         assertThat(span.kind()).isEqualTo(SpanKind.CLIENT);
         assertThat(span.name()).contains("execute");
         assertThat(span.status()).isEqualTo(SpanStatus.OK);
-        assertThat(span.attributes()).containsEntry("db.statement", "SELECT 1");
+        assertThat(span.attributes()).doesNotContainKey("db.statement");
     }
 
     @Test

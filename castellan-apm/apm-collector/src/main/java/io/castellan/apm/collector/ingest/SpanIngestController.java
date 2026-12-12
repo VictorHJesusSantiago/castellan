@@ -20,6 +20,9 @@ public class SpanIngestController {
 
     @PostMapping("/spans")
     public ResponseEntity<Void> ingest(@RequestBody List<SpanData> spans) {
+        if (spans == null || spans.size() > 1_000) {
+            throw new IllegalArgumentException("an ingest batch may contain at most 1000 spans");
+        }
         repository.saveAll(spans);
         return ResponseEntity.accepted().build();
     }
